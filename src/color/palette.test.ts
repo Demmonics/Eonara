@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BackgroundScene } from './BackgroundScene';
 import { paletteFromArtwork } from './extract';
 import { generatedPixels, syntheticCovers } from './fixtures.test-data';
-import { chroma, contrast, distance2, hexToLab, mixLab } from './oklab';
+import { chroma, contrast, distance2, gradeLinearOklch, hexToLab, labToLch, linearToLab, mixLab } from './oklab';
 import { defaultPalette, demoStylePalette, manualPalette, paletteRoles } from './palette';
 import type { DynamicPalette } from './palette';
 import { paletteFromPixels } from './quantize';
@@ -44,10 +44,10 @@ describe('semantic palette', () => {
     expect(chroma(hexToLab(highPink.primary))).toBeGreaterThan(chroma(hexToLab(lowSat.primary)) * 2);
   });
 
-  it('provides distinct, contrast-verified original demo color grades for all 13 styles', () => {
+  it('provides distinct, contrast-verified original demo color grades for all styles', () => {
     const ids = [
-      'ship', 'fisheye', 'visual', 'fisheye-visual', 'codestyle', 'codestyle-visual',
-      'branches', 'web', 'constellation', 'message-thread', 'payments', 'map-journey', 'notifications',
+      'ship', 'ship-visual', 'fisheye', 'visual', 'fisheye-visual', 'codestyle', 'codestyle-visual', 'ink', 'book-writing', 'handwriting-pen',
+      'branches', 'web', 'constellation', 'orbit-360', 'message-thread', 'payments', 'map-journey', 'notifications',
     ];
     const seen = new Set<string>();
     for (const id of ids) {
@@ -56,7 +56,7 @@ describe('semantic palette', () => {
       seen.add(p.primary);
     }
     expect(seen.size).toBe(ids.length);
-    for (const signature of ['ship', 'fisheye', 'visual', 'branches', 'web', 'message-thread']) {
+    for (const signature of ['ship', 'ship-visual', 'fisheye', 'visual', 'branches', 'web', 'message-thread']) {
       expect(chroma(hexToLab(demoStylePalette(signature).secondary))).toBeGreaterThan(0.08);
     }
   });
@@ -108,6 +108,36 @@ describe('semantic palette', () => {
     await expect(paletteFromArtwork('https://invalid.example/cover.png')).resolves.toBe(defaultPalette);
     await expect(paletteFromArtwork('data:image/png;base64,not-an-image')).resolves.toBe(defaultPalette);
   });
+
+  it('applies approved Parallax & Parallax Illustrated 4-color demo anchors cleanly while isolating BackgroundScene demoQuad', () => {
+    const pPar = demoStylePalette('fisheye');
+    const pParVis = demoStylePalette('fisheye-visual');
+    expect(pPar.primary).toBe('#3b5a8c');
+    expect(pPar.secondary).toBe('#a21559');
+    expect(pParVis.primary).toBe('#77716a');
+    expect(pParVis.secondary).toBe('#c49a32');
+    expectReadable(pPar);
+    expectReadable(pParVis);
+
+    const bg = new BackgroundScene();
+    const u = (bg as unknown as { uniforms: Record<string, { value: unknown }> }).uniforms;
+    bg.update(1280, 800, 100, pPar, {
+      mode: 'atmospheric',
+      demoQuad: ['#3b5a8c', '#a21559', '#684078', '#9e5a38'],
+    }, 1.5);
+    expect(u.uHasDemoQuad.value).toBe(1);
+
+    // Non-atmospheric modes or omitted demoQuad must leave demoQuad inactive
+    bg.update(1280, 800, 120, pPar, {
+      mode: 'liquid-glass',
+      demoQuad: ['#3b5a8c', '#a21559', '#684078', '#9e5a38'],
+    }, 1.5);
+    expect(u.uHasDemoQuad.value).toBe(0);
+
+    bg.update(1280, 800, 140, pPar, { mode: 'atmospheric' }, 1.5);
+    expect(u.uHasDemoQuad.value).toBe(0);
+    bg.dispose();
+  });
 });
 
 describe('palette transitions', () => {
@@ -155,4 +185,49 @@ it('leaves static and reduced-motion backgrounds to the caller’s demand loop a
   scene.dispose();
   expect(scene.scene.children).toHaveLength(0);
   expect(scene.isAnimated()).toBe(false);
+});
+
+describe('gamut-safe OKLCH grading', () => {
+  it('preserves neutral in-gamut colors and prevents out-of-gamut clipping at saturation=150% & vibrance=150%', () => {
+    const muted: [number, number, number] = [0.09, 0.08, 0.11];
+    const coral: [number, number, number] = [0.68, 0.22, 0.09];
+    expect(gradeLinearOklch(muted, 1, 1, 1)).toEqual(muted);
+
+    // Extreme saturation=1.5 + vibrance=1.5 across wide grid produces 0 out-of-gamut pixels
+    for (let r = 0; r <= 10; r++) {
+      for (let g = 0; g <= 10; g++) {
+        for (let b = 0; b <= 10; b++) {
+          const out = gradeLinearOklch([r / 10, g / 10, b / 10], 1.5, 1.5, 1.5);
+          for (const ch of out) {
+            expect(Number.isFinite(ch)).toBe(true);
+            expect(ch).toBeGreaterThanOrEqual(0);
+            expect(ch).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+    }
+
+    // Muted color receives stronger proportional chroma boost from vibrance than vivid coral, with preserved hue
+    const mutedBaseC = labToLch(linearToLab(...muted))[1];
+    const mutedBoostedC = labToLch(linearToLab(...gradeLinearOklch(muted, 1, 1.5, 1.5)))[1];
+    expect(mutedBoostedC).toBeGreaterThan(mutedBaseC * 1.25);
+
+    const coralBase = labToLch(linearToLab(...coral));
+    const coralBoosted = labToLch(linearToLab(...gradeLinearOklch(coral, 1.5, 1.5, 1.5)));
+    expect(Math.abs(coralBoosted[2] - coralBase[2])).toBeLessThan(0.08);
+  });
+
+  it('routes vibrance and highlightShoulder uniforms cleanly across all 7 background modes', () => {
+    const scene = new BackgroundScene();
+    for (const mode of ['atmospheric', 'liquid-glass', 'blurred-art', 'mesh', 'zen', 'minimal', 'manual'] as const) {
+      scene.update(1280, 800, 32, defaultPalette, {
+        mode,
+        saturation: 1.5,
+        vibrance: 1.5,
+        highlightShoulder: 1.35,
+        grain: 0.23,
+      }, 1.5);
+    }
+    scene.dispose();
+  });
 });

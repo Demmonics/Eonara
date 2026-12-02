@@ -4,7 +4,7 @@ import { contrast } from './oklab';
 import { demoStylePalette, manualPalette } from './palette';
 
 const ALL_STYLES = [
-  'ship', 'fisheye', 'visual', 'fisheye-visual', 'codestyle', 'codestyle-visual',
+  'ship', 'ship-visual', 'fisheye', 'visual', 'fisheye-visual', 'codestyle', 'codestyle-visual',
   'branches', 'web', 'constellation', 'message-thread', 'payments', 'map-journey', 'notifications',
 ];
 
@@ -25,7 +25,7 @@ describe('palette materials', () => {
     }
   });
 
-  it('maintains WCAG >=4.5:1 across all 13 curated demo style grades', () => {
+  it('maintains WCAG >=4.5:1 across all curated demo style grades', () => {
     for (const id of ALL_STYLES) {
       const pal = demoStylePalette(id);
       const m = deriveMaterials(pal, .55, .64);

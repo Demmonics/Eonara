@@ -1,17 +1,15 @@
 export type Vec3 = readonly [number, number, number];
 export type Lab = Vec3;
+export type Lch = Vec3;
 
 export const clamp = (value: number, min = 0, max = 1): number =>
   Math.min(max, Math.max(min, value));
 export const srgbToLinear = (v: number): number =>
   v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-const linearToSrgb = (v: number): number =>
+export const linearToSrgb = (v: number): number =>
   v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
 
-export function rgbToLab(r: number, g: number, b: number): Lab {
-  r = srgbToLinear(r);
-  g = srgbToLinear(g);
-  b = srgbToLinear(b);
+export function linearToLab(r: number, g: number, b: number): Lab {
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
@@ -22,7 +20,11 @@ export function rgbToLab(r: number, g: number, b: number): Lab {
   ];
 }
 
-function labToLinear([L, a, b]: Lab): Vec3 {
+export function rgbToLab(r: number, g: number, b: number): Lab {
+  return linearToLab(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
+}
+
+export function labToLinear([L, a, b]: Lab): Vec3 {
   const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
@@ -33,8 +35,103 @@ function labToLinear([L, a, b]: Lab): Vec3 {
   ];
 }
 
+export function labToLch([L, a, b]: Lab): Lch {
+  return [L, Math.hypot(a, b), Math.atan2(b, a)];
+}
+
+export function lchToLab([L, C, h]: Lch): Lab {
+  return [L, C * Math.cos(h), C * Math.sin(h)];
+}
+
 const inGamut = ([r, g, b]: Vec3): boolean =>
   r >= -1e-7 && r <= 1.0000001 && g >= -1e-7 && g <= 1.0000001 && b >= -1e-7 && b <= 1.0000001;
+
+export function maxChromaAt(L: number, cosH: number, sinH: number): number {
+  const clampedL = clamp(L);
+  if (clampedL <= 1e-6 || clampedL >= 1 - 1e-6) return 0;
+  let low = 0;
+  let high = 0.45;
+  for (let i = 0; i < 14; i++) {
+    const mid = (low + high) * 0.5;
+    if (inGamut(labToLinear([clampedL, cosH * mid, sinH * mid]))) low = mid;
+    else high = mid;
+  }
+  return low;
+}
+
+const smooth01 = (t: number) => {
+  const x = clamp(t);
+  return x * x * (3 - 2 * x);
+};
+
+/**
+ * Perceptual OKLCH vibrance boost + soft-knee sRGB gamut compression + highlight shoulder.
+ * Neutral controls (saturation = 1, vibrance = 1, highlightShoulder = 1) preserve in-gamut
+ * linear RGB exactly while ensuring zero out-of-gamut clipping under extreme saturation/vibrance.
+ */
+export function gradeLinearOklch(
+  linear: Vec3,
+  saturation = 1,
+  vibrance = 1,
+  highlightShoulder = 1,
+  limit = 0.21,
+): Vec3 {
+  const safeSat = clamp(Number.isFinite(saturation) ? saturation : 1, 0, 1.5);
+  const safeVib = clamp(Number.isFinite(vibrance) ? vibrance : 1, 0, 1.5);
+  const safeShoulder = clamp(Number.isFinite(highlightShoulder) ? highlightShoulder : 1, 0, 1.5);
+  const neutralGrade = Math.abs(safeSat - 1) < 1e-6 && Math.abs(safeVib - 1) < 1e-6;
+
+  let r = linear[0];
+  let g = linear[1];
+  let b = linear[2];
+
+  if (!neutralGrade || !inGamut(linear)) {
+    const [rawL, a, bLab] = linearToLab(Math.max(0, r), Math.max(0, g), Math.max(0, b));
+    const L = clamp(rawL);
+    const C = Math.hypot(a, bLab);
+    const boost = Math.max(0, safeSat + (safeVib - 1) * (1 - Math.min(1, C / 0.16)));
+    const cReq = C * boost;
+    if (cReq > 1e-6 && C > 1e-7 && L > 1e-6 && L < 1 - 1e-6) {
+      const cosH = a / C;
+      const sinH = bLab / C;
+      const cMax = maxChromaAt(L, cosH, sinH);
+      const threshold = 0.65 * cMax;
+      const t = Math.max(0, cReq - threshold) / (0.35 * cMax + 1e-4);
+      const cKnee = cReq <= threshold ? cReq : threshold + (0.98 * cMax - threshold) * Math.tanh(t);
+      const kneeEngage = smooth01(Math.max(0, boost - 1) / 0.12);
+      const cSafe = Math.min(cReq, cMax) * (1 - kneeEngage) + cKnee * kneeEngage;
+      const out = labToLinear([L, cosH * cSafe, sinH * cSafe]);
+      r = clamp(out[0]);
+      g = clamp(out[1]);
+      b = clamp(out[2]);
+    } else {
+      const out = labToLinear([L, 0, 0]);
+      r = clamp(out[0]);
+      g = clamp(out[1]);
+      b = clamp(out[2]);
+    }
+  }
+
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const tHi = safeShoulder > 1 ? (safeShoulder - 1) / 0.5 : 0;
+  const effLimit = safeShoulder <= 1
+    ? limit * (0.72 + 0.28 * safeShoulder)
+    : limit * (1 + 0.26 * tHi);
+  const tailGain = safeShoulder <= 1
+    ? 0.05 + 0.17 * safeShoulder
+    : 0.22 + 0.14 * tHi;
+  const rollK = 0.45 * tHi;
+  if (lum > effLimit) {
+    const excess = lum - effLimit;
+    const compressed = effLimit + (excess * tailGain) / (1 + excess * rollK);
+    const scale = compressed / Math.max(1e-5, lum);
+    r *= scale;
+    g *= scale;
+    b *= scale;
+  }
+
+  return [clamp(r), clamp(g), clamp(b)];
+}
 
 export function labToHex([sourceL, a, b]: Lab): string {
   const L = clamp(sourceL);

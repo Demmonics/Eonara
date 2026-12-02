@@ -72,14 +72,12 @@ lines:
     ]) expect(parseLyrics(source, 'lyricsfile').quality, source).toBe('unavailable')
   })
 
-  it('only exposes estimated timing when requested for plain lyrics with a valid duration', () => {
+  it('never fabricates absolute line timestamps for plain lyrics, even with a duration', () => {
     const plain = parseLyrics('First\r\n\r\nSecond', 'plain')
     expect(plain).toMatchObject({ quality: 'plain', lines: [{ startMs: 0, endMs: 0 }, { text: '' }, { startMs: 0, endMs: 0 }] })
     expect(estimateLyrics(plain)).toBe(plain)
     const estimated = estimateLyrics(plain, 7000)
-    expect(estimated.quality).toBe('estimated')
-    expect(estimated.lines[0]!.endMs).toBe(estimated.lines[1]!.startMs)
-    expect(estimated.lines[1]!.endMs).toBe(7000)
+    expect(estimated).toBe(plain)
     expect(plain.quality).toBe('plain')
   })
 })

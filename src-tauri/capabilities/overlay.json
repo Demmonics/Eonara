@@ -7,6 +7,7 @@
     "allow-media-snapshot",
     "allow-media-artwork",
     "allow-overlay-state",
-    "allow-get-settings"
+    "allow-get-settings",
+    "allow-get-caption-status"
   ]
 }

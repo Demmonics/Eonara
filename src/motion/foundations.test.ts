@@ -44,7 +44,7 @@ describe('Stable timeline IDs & cue windowing', () => {
     const cues = buildTimeline(lines)
     expect(cues.map(c => c.id)).toEqual(['c0', 'c1', 'c2'])
     expect(cues[0].tokens.map(t => t.id)).toEqual(['c0:t0', 'c0:t1', 'c0:t2'])
-    expect(cues[1].tokens.map(t => t.id)).toEqual(['c1:t0'])
+    expect(cues[1].tokens.map(t => t.id)).toEqual(['c1:t0', 'c1:t1', 'c1:t2'])
 
     const groups = lexicalGroups(cues[0])
     expect(groups.map(g => g.id)).toEqual(['c0:g0', 'c0:g1', 'c0:g2'])

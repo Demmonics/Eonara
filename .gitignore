@@ -1,14 +1,25 @@
 node_modules/
 dist/
 target/
+src-tauri/target/
+src-tauri/gen/
 artifacts/
 *.log
+*.dmp
+*.exe
+*.msi
+*.appx
+*.msix
+*.zip
 .playwright/
-src-tauri/gen/
 __pycache__/
 *.pyc
 .env
 .env.*
+settings-v1.json
+.agents/
+research/
+Executables/
 
 # Local visual research. Keep captured/derived media and vendor downloads out of Git.
 /research/verci/recordings/

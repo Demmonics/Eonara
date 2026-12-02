@@ -75,6 +75,8 @@ export function getCached(key: string): LyricsResult | undefined {
 }
 
 export function setCached(key: string, result: LyricsResult) {
+  // Generated local ASR captions and transient word estimates must never be persisted as authentic lyrics.
+  if (result.quality === 'estimated' || result.quality === 'generated-asr') return
   const now = Date.now()
   const expires = now + (result.quality === 'unavailable' ? MISSING_TTL : FOUND_TTL)
   const entry = { key, expires, result: structuredClone(result) }

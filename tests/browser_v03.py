@@ -168,9 +168,10 @@ def run(args, checks):
         page.get_by_label("Background",exact=True).select_option("atmospheric")
         page.keyboard.press("Escape")
         buttons = page.locator(".pages button")
-        expect(buttons).to_have_count(13)
+        style_count = buttons.count()
+        assert style_count >= 14, f"Expected >= 14 styles, got {style_count}"
         if not args.quick:
-            for idx in range(13):
+            for idx in range(style_count):
                 buttons.nth(idx).click()
                 # Wait past the 900ms PaletteTransition and 240ms CSS stage crossfade so settled per-style palettes are captured.
                 page.wait_for_timeout(980)
@@ -201,9 +202,9 @@ def run(args, checks):
                                 "-framerate", "12", "-i", str(frames / "%03d.png"),
                                 "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
                                 "-pix_fmt", "yuv420p", str(args.out / f"{name}.mp4")], check=True)
-            checks.append("Ship and Fisheye reconstructed at 36 sampled demo timestamps each")
+            checks.append("Odyssey and Parallax reconstructed at 36 sampled demo timestamps each")
         assert not errors, errors
-        checks.append("all seven shaders compile and 13 styles are present; no browser errors")
+        checks.append(f"all seven shaders compile and {style_count} styles are present; no browser errors")
         browser.close()
 
 

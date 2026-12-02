@@ -19,6 +19,27 @@ fn main() {
             }
         }
     }
+    // Follow the actual integration branch too. HEAD is usually a symbolic ref,
+    // so its file does not change when a new commit advances that branch.
+    if let Ok(output) = std::process::Command::new("git")
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+    {
+        if output.status.success() {
+            let reference = String::from_utf8_lossy(&output.stdout);
+            if let Ok(path) = std::process::Command::new("git")
+                .args(["rev-parse", "--git-path", reference.trim()])
+                .output()
+            {
+                if path.status.success() {
+                    println!(
+                        "cargo:rerun-if-changed={}",
+                        String::from_utf8_lossy(&path.stdout).trim()
+                    );
+                }
+            }
+        }
+    }
     for (name, args) in [
         ("EONARA_SOURCE_COMMIT", vec!["rev-parse", "HEAD"]),
         (
@@ -63,6 +84,9 @@ fn main() {
             "save_settings",
             "native_diagnostics",
             "native_window_visible",
+            "main_fullscreen",
+            "get_caption_status",
+            "set_live_captions_enabled",
         ]),
     ))
     .expect("could not generate Tauri application metadata");

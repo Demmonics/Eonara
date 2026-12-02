@@ -10,8 +10,10 @@ export const backgroundFragment = /* glsl */ `
   varying vec2 vUv;
   uniform vec2 uSize;
   uniform float uTime, uIntensity, uGrain, uVeil, uBlur, uMode, uLimit, uDpr;
-  uniform float uSaturation, uBrightness, uTint, uGlass, uContrast;
+  uniform float uSaturation, uVibrance, uHighlightShoulder, uBrightness, uTint, uGlass, uContrast;
   uniform vec3 uPrimary, uSecondary, uAccent, uBackground;
+  uniform float uHasDemoQuad;
+  uniform vec3 uDemoQ0, uDemoQ1, uDemoQ2, uDemoQ3;
   uniform sampler2D uArt;
   uniform vec2 uArtCover;
   uniform float uArtWeight;
@@ -54,6 +56,69 @@ export const backgroundFragment = /* glsl */ `
     vec3 lo = safe / 12.92;
     vec3 hi = pow((safe + 0.055) / 1.055, vec3(2.4));
     return mix(lo, hi, step(vec3(0.04045), safe));
+  }
+
+  vec3 linearToOklab(vec3 c) {
+    float l = pow(max(0.0, 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b), 1.0 / 3.0);
+    float m = pow(max(0.0, 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b), 1.0 / 3.0);
+    float s = pow(max(0.0, 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b), 1.0 / 3.0);
+    return vec3(
+      0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    );
+  }
+  vec3 oklabToLinear(vec3 lab) {
+    float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+    return vec3(
+      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    );
+  }
+  float maxOklchChroma(float L, vec2 hueDir) {
+    if (L <= 0.0001 || L >= 0.9999) return 0.0;
+    float low = 0.0;
+    float high = 0.45;
+    for (int i = 0; i < 9; i++) {
+      float mid = (low + high) * 0.5;
+      vec3 rgb = oklabToLinear(vec3(L, hueDir * mid));
+      float minC = min(rgb.r, min(rgb.g, rgb.b));
+      float maxC = max(rgb.r, max(rgb.g, rgb.b));
+      float inside = step(-1e-5, minC) * step(maxC, 1.0 + 1e-5);
+      low = mix(low, mid, inside);
+      high = mix(mid, high, inside);
+    }
+    return low;
+  }
+  vec3 gradeOklch(vec3 linear, float sat, float vib) {
+    bool neutral = abs(sat - 1.0) < 0.001 && abs(vib - 1.0) < 0.001;
+    bool inCube = min(linear.r, min(linear.g, linear.b)) >= 0.0 && max(linear.r, max(linear.g, linear.b)) <= 1.0;
+    if (neutral && inCube) return linear;
+    vec3 safeIn = max(linear, vec3(0.0));
+    vec3 lab = linearToOklab(safeIn);
+    float L = clamp(lab.x, 0.0, 1.0);
+    float C = length(lab.yz);
+    float boost = max(0.0, sat + (vib - 1.0) * (1.0 - min(1.0, C / 0.16)));
+    float cReq = C * boost;
+    if (cReq <= 0.00001 || C <= 0.00001 || L <= 0.0001 || L >= 0.9999) {
+      return clamp(oklabToLinear(vec3(L, 0.0, 0.0)), 0.0, 1.0);
+    }
+    vec2 hueDir = lab.yz / C;
+    float cMax = maxOklchChroma(L, hueDir);
+    float threshold = 0.65 * cMax;
+    float t = max(0.0, cReq - threshold) / (0.35 * cMax + 0.0001);
+    float e2t = exp(clamp(2.0 * t, 0.0, 20.0));
+    float tanhT = (e2t - 1.0) / (e2t + 1.0);
+    float cKnee = cReq <= threshold ? cReq : threshold + (0.98 * cMax - threshold) * tanhT;
+    float kneeEngage = smoothstep(0.0, 0.12, max(0.0, boost - 1.0));
+    float cSafe = mix(min(cReq, cMax), cKnee, kneeEngage);
+    return clamp(oklabToLinear(vec3(L, hueDir * cSafe)), 0.0, 1.0);
   }
 
   float crystalCluster(vec2 fragPx, float pxScale, vec2 g1, float seed) {
@@ -99,7 +164,24 @@ export const backgroundFragment = /* glsl */ `
     return max(vec3(0.0), mix(vec3(lumB), blended, 1.0 + 0.30 * midArc));
   }
 
+  vec3 demoQuadField(vec2 p, float t) {
+    vec2 p0 = vec2(-0.84 + 0.08 * sin(t * 0.36), 0.34 + 0.06 * cos(t * 0.44));
+    vec2 p1 = vec2(-0.18 + 0.10 * cos(t * 0.31), -0.02 + 0.07 * sin(t * 0.48));
+    vec2 p2 = vec2(0.10 + 0.09 * sin(t * 0.29), 0.48 + 0.05 * cos(t * 0.37));
+    vec2 p3 = vec2(0.88 + 0.07 * cos(t * 0.25), 0.14 + 0.06 * sin(t * 0.33));
+    float w0 = lightPool(p, p0, vec2(0.72, 0.92), 0.85);
+    float w1 = lightPool(p, p1, vec2(0.76, 0.96), 0.92);
+    float w2 = lightPool(p, p2, vec2(0.84, 1.04), 1.06);
+    float w3 = lightPool(p, p3, vec2(0.78, 0.96), 0.94);
+    float sum = max(0.001, w0 + w1 + w2 + w3);
+    vec3 blended = (uDemoQ0 * w0 + uDemoQ1 * w1 + uDemoQ2 * w2 + uDemoQ3 * w3) / sum;
+    float energy = smoothstep(0.0, 0.72, w0 * 0.90 + w1 * 1.05 + w2 * 0.85 + w3 * 0.95);
+    float lowerFeather = mix(0.28, 1.0, smoothstep(-1.04, -0.04, p.y));
+    return uBackground * 0.34 + blended * (0.94 * energy) * lowerFeather;
+  }
+
   vec3 atmosphere(vec2 p, float t) {
+    if (uHasDemoQuad > 0.5) return demoQuadField(p, t);
     // Broad asymmetric studio fields: deep left depth, vivid mid sweep, warm/cool right rim, seamless bottom shadow
     vec2 a = vec2(-0.78 + 0.09 * sin(t * 0.38), 0.06 + 0.06 * cos(t * 0.48));
     vec2 b = vec2(-0.02 + 0.10 * cos(t * 0.34), 0.22 + 0.07 * sin(t * 0.56));
@@ -251,14 +333,25 @@ export const backgroundFragment = /* glsl */ `
     float tintLustre = mix(0.94, 1.06, uTint);
     vec3 linear = uBackground * 0.22 + color * (uIntensity * uBrightness * contrastCurve * tintLustre * vignetteFactor);
     vec3 lumWeights = vec3(0.2126, 0.7152, 0.0722);
-    linear = mix(vec3(dot(linear, lumWeights)), linear, uSaturation);
+    linear = gradeOklch(linear, uSaturation, uVibrance);
     linear *= 1.0 - 0.24 * uVeil;
 
     // Smooth perceptual highlight shoulder preserving >=4.5:1 white text contrast while allowing bloom glow
     float lum = dot(linear, lumWeights);
-    if (lum > uLimit) {
-      linear *= (uLimit + (lum - uLimit) * 0.22) / max(0.00001, lum);
+    float hiT = clamp((uHighlightShoulder - 1.0) / 0.5, 0.0, 1.0);
+    float effLimit = uHighlightShoulder <= 1.0
+      ? uLimit * (0.72 + 0.28 * uHighlightShoulder)
+      : uLimit * (1.0 + 0.26 * hiT);
+    float tailGain = uHighlightShoulder <= 1.0
+      ? 0.05 + 0.17 * uHighlightShoulder
+      : 0.22 + 0.14 * hiT;
+    float rollK = 0.45 * hiT;
+    if (lum > effLimit) {
+      float excess = lum - effLimit;
+      float compressed = effLimit + (excess * tailGain) / (1.0 + excess * rollK);
+      linear *= compressed / max(0.00001, lum);
     }
+    linear = clamp(linear, 0.0, 1.0);
 
     // Calibrated 35mm photographic emulsion grain in sRGB across shadows, mids, highlights & DPR
     vec3 srgb = linearToSrgb3(linear);

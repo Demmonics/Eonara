@@ -1,6 +1,13 @@
 import { Frame, ellipse, lookupIcon } from './frame'
 import type { Point } from './painter'
-import { clampBoxToBounds, placeLabels, type LabelCandidate, type LabelRequest, type PlacedLabel, type Rect } from './spatialLayout'
+import { placeLabels, type LabelCandidate, type LabelRequest, type PlacedLabel, type Rect } from './spatialLayout'
+import { drawCity, frameWorld, journeyProgress } from './cartography'
+import { drawRowWords } from './interfaceStyles'
+import { formationPoints } from './formations'
+import { cardImpulse } from './impulse'
+import { astronomicalConstellation } from './astronomicalScene'
+import { drawNormalWeaver } from './normalWeaver'
+import { webTopology } from './webTopology'
 import { clamp, hash, mix, rand, settle, smooth, spring, type Cue, type Token } from './timeline'
 
 const TAU = Math.PI * 2
@@ -125,6 +132,7 @@ function symbolFor(text: string): string | undefined {
 }
 
 function nodeText(f: Frame, token: Token, x: number, y: number, size: number, width: number, live: boolean, opacity: number) {
+  if (f.time < token.startMs) return
   const enter = live ? spring(f.advance(128, token.startMs)) : 1
   f.word(
     token.text,
@@ -145,6 +153,7 @@ export interface BranchesNodeLayout {
   readonly twig: readonly Point[]
   readonly junctionArc: number
   readonly sign: number
+  readonly secondary: readonly (readonly Point[])[]
 }
 
 export interface BranchesSceneLayout {
@@ -165,49 +174,83 @@ export function layoutBranchesScene(
   heightPx: number,
   centerY: number,
   unit: number,
+  family = 'automatic',
 ): BranchesSceneLayout {
-  const boxW = lane * .88
-  const height = Math.min(heightPx * .22, 130 * unit)
+  const boxW = lane * .94
+  const height = Math.min(heightPx * .25, 164 * unit)
   const n = Math.max(1, tokens.length)
-  const anchors: Point[] = [[-boxW * .46, centerY - height * .10]]
-  const junctions: Point[] = []
-
-  for (let i = 0; i < tokens.length; i++) {
-    const frac = n === 1 ? .55 : i / (n - 1)
-    const jx = mix(-boxW * .30, boxW * .38, frac) + (rand(seed, i + 3) - .5) * Math.min(24 * unit, boxW * .04)
-    const jy = centerY + Math.sin((i + .6) * 1.18 + (seed % 5) * .7) * height * .23
-    const pt: Point = [jx, jy]
-    anchors.push(pt)
-    junctions.push(pt)
-  }
-  anchors.push([boxW * .47, centerY + (rand(seed, 99) - .5) * height * .16])
-
-  const spine = sampleCubicSpline(anchors, 16)
+  // A complete undulating trunk independent of token density: two words must
+  // not collapse the plant into one straight segment.
+  const phase = rand(seed, 99) * 1.8
+  const kind = family === 'automatic' ? seed % 3 : Math.max(0, ['willow', 'coral', 'roots'].indexOf(family))
+  const anchors: Point[] = Array.from({ length: 10 }, (_, i) => {
+    const t = i / 9
+    return [mix(-boxW * .47, boxW * .47, t),
+      centerY + Math.sin(t * TAU * [1.4, 2.2, 1.8][kind] + phase) * height * [.28, .21, .18][kind]
+      + Math.sin(t * TAU * .5 + phase) * height * .12] as Point
+  })
+  const spine = sampleCubicSpline(anchors, 12)
   const nodes: BranchesNodeLayout[] = tokens.map((token, i) => {
-    const j = junctions[i]
+    const frac = n === 1 ? .55 : mix(.10, .88, i / (n - 1))
+    const junctionArc = spine.totalLength * frac
+    const j = sliceSplineByArc(spine, junctionArc).tip
     const sign = ((i + (seed & 1)) % 2 === 0) ? 1 : -1
-    const spreadX = (rand(seed, i + 23) - .35) * Math.min(34 * unit, boxW * .11)
-    const reachY = sign * height * (.52 + rand(seed, i + 71) * .26)
+    const spreadX = (rand(seed, i + 23) - .58) * boxW * .31
+    const reachY = sign * height * (.46 + rand(seed, i + 71) * .58) * (kind === 1 ? .86 : 1)
     const endpoint: Point = [
       clamp(j[0] + spreadX, -boxW * .44, boxW * .44),
       j[1] + reachY,
     ]
     const ctrl: Point = [
-      mix(j[0], endpoint[0], .38) + (i % 2 === 0 ? -10 : 10) * unit,
-      mix(j[1], endpoint[1], .66),
+      j[0] - spreadX * .38 + (i % 2 ? 1 : -1) * boxW * .065,
+      mix(j[1], endpoint[1], .59),
     ]
-    const twig = quadCurve(j, ctrl, endpoint, 10)
+    const twig = kind === 0 ? sampleCubicSpline([j, [ctrl[0], ctrl[1] + sign * height * .20], endpoint], 10).points : quadCurve(j, ctrl, endpoint, 18)
+    const secondary = [7, 12].map((at, k) => {
+      const a = twig[at]
+      const side = (i + k) % 2 ? -1 : 1
+      const b: Point = [clamp(a[0] + side * (20 + rand(seed, i * 7 + k + 241) * 44) * unit, -boxW * .46, boxW * .46),
+        a[1] + sign * (15 + rand(seed, i * 9 + k + 301) * 26) * unit]
+      return quadCurve(a, [a[0] + side * 18 * unit, b[1] - sign * 4 * unit], b, 8)
+    })
+    // One tertiary fork, attached to (never floating beside) the first secondary.
+    const twigRoot = secondary[0][5]
+    secondary.push(quadCurve(twigRoot, [twigRoot[0] + 9 * unit, twigRoot[1] + sign * 8 * unit],
+      [twigRoot[0] + (kind === 2 ? -18 : 17) * unit, twigRoot[1] + sign * 17 * unit], 6))
     return {
       token,
       junction: j,
       endpoint,
       twig,
-      junctionArc: spine.anchorArcs[i + 1] ?? spine.totalLength,
+      junctionArc,
       sign,
+      secondary,
     }
   })
 
   return { spine, nodes, boxW, height }
+}
+
+/** Stable multi-phrase sections retain growth/history; long lines page by ID. */
+function spatialPhrase(f: Frame, capacity: number) {
+  let start = 0
+  while (start < f.cues.length) {
+    let end = start, count = 0
+    while (end < f.cues.length && end - start < 4) {
+      const cue = f.cues[end]
+      if (end > start && (count + cue.tokens.length > capacity || cue.startMs - f.cues[end - 1].endMs > 2600)) break
+      count += cue.tokens.length
+      end++
+    }
+    if (f.cue.index < end) {
+      const all = f.cues.slice(start, end).flatMap(c => c.tokens)
+      const focus = Math.max(0, all.findIndex(t => t.id === f.cue.tokens[f.ti]?.id))
+      const page = Math.floor(focus / capacity)
+      return { tokens: all.slice(page * capacity, (page + 1) * capacity), seed: hash(`${f.cues[start].id}:${f.cues[start].text}:${page}`) }
+    }
+    start = end
+  }
+  return { tokens: f.cue.tokens, seed: hash(f.cue.text) }
 }
 
 /** Evaluate monotonic advancing spline arc length across tokens in Branches. */
@@ -252,10 +295,7 @@ function drawStar4Pt(
   const { p } = f
   f.circle(x, y, r * (active ? 2.1 : 1.45), color, { opacity: opacity * (active ? .16 : .10) })
   const spikeR = r * (active ? 1.55 : 1.32)
-  const spikeW = Math.max(.9, r * .26)
-  p.path([[x - spikeR, y], [x + spikeR, y]], color, spikeW, { opacity: opacity * .92 })
-  p.path([[x, y - spikeR], [x, y + spikeR]], color, spikeW, { opacity: opacity * .92 })
-  p.card(x, y, r * .92, r * .92, color, { angle: Math.PI * .25, radius: .8, opacity, border: 0, fill: 1 })
+  p.card(x, y, spikeR * 2, spikeR * 2, color, { glint: true, opacity, border: 0, fill: 1 })
   f.circle(x, y, Math.max(1.1 * f.unit, r * .44), '#ffffff', { opacity: clamp(opacity * 1.15) })
   if (active && orbitRadius > 2) {
     p.path(ellipse(orbitRadius, orbitRadius, 28, x, y), '#eef2ff', Math.max(1.1, 1.35 * f.unit), {
@@ -269,11 +309,22 @@ export function branches(f: Frame) {
   p.root.rotation.set(0, 0, 0)
   p.root.position.set(0, 0, 0)
 
-  const tokens = paged(f, f.w > 640 ? 7 : 5)
+  const { tokens, seed } = spatialPhrase(f, f.w > 640 ? 9 : 6)
   if (!tokens.length) return
-  const seed = hash(f.cue.text)
   const size = Math.min(f.em(28), f.h * .088)
-  const layout = layoutBranchesScene(tokens, seed, f.lane, f.h, f.y - 6 * f.unit, f.unit)
+  const layout = layoutBranchesScene(tokens, seed, f.lane, f.h, f.y - 6 * f.unit, f.unit, f.options.branchFamily)
+  if(!f.quiet && !f.low && f.previous && f.time-tokens[0].startMs<320) {
+    const previousFrame=new Frame(p,f.atlas,f.options,f.cues,f.previous,f.previous.endMs-.001,'branches')
+    const previous=spatialPhrase(previousFrame,f.w>640?9:6)
+    if(previous.tokens[0]?.id!==tokens[0].id) {
+      const old=layoutBranchesScene(previous.tokens,previous.seed,f.lane,f.h,f.y-6*f.unit,f.unit,f.options.branchFamily)
+      const fade=(1-smooth((f.time-tokens[0].startMs)/320))*.23
+      p.path(old.spine.points,f.muted,1*f.unit,{opacity:fade})
+      for(const node of old.nodes)p.path(node.twig,f.muted,.75*f.unit,{opacity:fade*.75})
+      for(const node of old.nodes.slice(-2))f.word(node.token.text,node.endpoint[0],node.endpoint[1]+node.sign*15*f.unit,
+        f.em(16),f.muted,{opacity:fade},f.medium,f.lane*.24)
+    }
+  }
   const tipArc = evalBranchesArc(layout, f.time, f.speed, f.quiet)
   const activeSlice = sliceSplineByArc(layout.spine, tipArc)
 
@@ -311,6 +362,11 @@ export function branches(f: Frame) {
       p.path(node.twig, '#8ee8bb', 4.4 * f.unit, { opacity: .20 }, Math.max(.12, twigFrac))
     }
     p.path(node.twig, twigColor, live ? 1.75 : 1.05, { opacity: twigOpacity }, Math.max(.12, twigFrac))
+    if (!f.low && seen) node.secondary.forEach((child, k) => {
+      const growth = f.quiet ? 1 : settle(f.advance(310, node.token.startMs + 85 + k * 45))
+      p.path(child, '#b9dfca', .7 * f.unit, { opacity: live ? .46 : .23 }, growth)
+      if (growth > .95) f.circle(child.at(-1)![0], child.at(-1)![1], 1.25 * f.unit, '#d9f1e3', { opacity: .38 })
+    })
 
     // Junction bead + ringed botanical endpoint halo
     f.circle(node.junction[0], node.junction[1], (live ? 3.1 : 1.9) * f.unit, live ? '#eefcf5' : '#aed1be', { opacity: live ? .95 : .68 })
@@ -410,45 +466,19 @@ export function layoutWebScene(
   size: number,
   lowDetail = false,
 ): WebSceneLayout {
-  const rx = lane * .34
-  const ry = Math.min(heightPx * .22, 148 * unit)
-  const hubRadius = clamp(Math.min(lane * .062, heightPx * .072), 20 * unit, 44 * unit)
-  const hub: Point = [lane * .03, centerY + 2 * unit]
+  const rx = lane * .48
+  const ry = Math.min(heightPx * .27, 186 * unit)
+  const hubRadius = clamp(Math.min(lane * .10, heightPx * .105), 30 * unit, 68 * unit)
+  const hub: Point = [lane * (rand(seed, 732) - .5) * .14, centerY + 12 * unit]
   const hubObstacle: Rect = {
     x: hub[0],
     y: hub[1],
-    w: hubRadius * 2.25,
-    h: hubRadius * 2.25,
+    w: hubRadius * 2.8,
+    h: hubRadius * 3.0,
   }
 
-  // Asymmetric partial sector (never a full 360-degree radar circle)
-  const rayCount = 8
-  const sectorStart = .42 * Math.PI + rand(seed, 2) * .28
-  const sectorSpan = 1.46 * Math.PI
-  const rays: Point[] = Array.from({ length: rayCount }, (_, i): Point => {
-    const a = sectorStart + (i / (rayCount - 1)) * sectorSpan
-    const rScale = .78 + rand(seed, i + 9) * .30
-    return [
-      hub[0] + Math.cos(a) * rx * rScale,
-      hub[1] + Math.sin(a) * ry * rScale,
-    ]
-  })
-
-  const ringRadii = lowDetail ? [.46, .82] : [.30, .54, .76, .96]
-  const rings: Point[][] = ringRadii.map((scale, rIdx) => {
-    const pts: Point[] = []
-    for (let i = 0; i < rays.length - 1; i++) {
-      const a: Point = [mix(hub[0], rays[i][0], scale), mix(hub[1], rays[i][1], scale)]
-      const b: Point = [mix(hub[0], rays[i + 1][0], scale), mix(hub[1], rays[i + 1][1], scale)]
-      const mid: Point = [mix(a[0], b[0], .5), mix(a[1], b[1], .5)]
-      // Pull chord gently inward toward hub for authentic tensioned web arc
-      const sag = mix(mid[0], hub[0], .16 + rIdx * .01)
-      const sagY = mix(mid[1], hub[1], .16 + rIdx * .01)
-      const seg = quadCurve(a, [sag, sagY], b, 6)
-      pts.push(...(i === 0 ? seg : seg.slice(1)))
-    }
-    return pts
-  })
+  const { rays, rings } = webTopology(seed, hub, rx, ry, false, lowDetail)
+  const rayCount = rays.length
 
   // Spread tokens cleanly across distinct rays and radial rings
   const knotMap: { token: Token; knot: Point; rayIdx: number; live: boolean; seen: boolean }[] = []
@@ -458,7 +488,7 @@ export function layoutWebScene(
     const live = token === activeToken
     const seen = timeMs >= token.startMs
     if (live) activeIndex = i
-    if (!seen && !live && timeMs < token.startMs - 80) continue
+    if (!seen && !live) continue
     const rayIdx = Math.min(rayCount - 1, Math.round((i / Math.max(1, tokens.length - 1)) * (rayCount - 1)))
     const ringTier = tokens.length === 1 ? .65 : [.52, .86, .42, .94, .66, .78][i % 6]
     const rayTip = rays[rayIdx]
@@ -493,6 +523,11 @@ export function layoutWebScene(
       { dx: (dxOut >= 0 ? 1 : -1) * (w * .45 + 14 * unit), dy: 0, penalty: 10 },
       { dx: 0, dy: dyOut >= 0 ? -push : push, penalty: 18 },
       { dx: ux * (push + h * .95), dy: uy * (push + h * .95), penalty: 20 },
+      // Absolute safe shelves keep a larger sculptural body from consuming the
+      // label solver's entire local search neighborhood on compact viewports.
+      ...[-.36, 0, .36].flatMap(x => [-.24, .24].map(y => ({
+        dx: x*lane-k.knot[0], dy: centerY+y*heightPx-k.knot[1], penalty: 26,
+      }))),
     ]
     return {
       id: `web:${idx}`,
@@ -522,37 +557,13 @@ export function layoutWebScene(
   return { hub, hubRadius, hubObstacle, rays, rings, nodes, activeIndex }
 }
 
-function drawHubMotif(f: Frame, [cx, cy]: Point, r: number) {
-  const { p } = f
-  // Translucent drop-shadow beneath articulated pearl/bronze silk weaver crest
-  const arms: Point[][] = [
-    [[cx - r * .18, cy - r * .20], [cx - r * .62, cy - r * .56], [cx - r * .94, cy - r * .26]],
-    [[cx - r * .22, cy - r * .02], [cx - r * .76, cy - r * .12], [cx - r * 1.04, cy + r * .26]],
-    [[cx - r * .18, cy + r * .14], [cx - r * .62, cy + r * .48], [cx - r * .78, cy + r * .94]],
-    [[cx + r * .18, cy - r * .20], [cx + r * .62, cy - r * .56], [cx + r * .94, cy - r * .26]],
-    [[cx + r * .22, cy - r * .02], [cx + r * .76, cy - r * .12], [cx + r * 1.04, cy + r * .26]],
-    [[cx + r * .18, cy + r * .14], [cx + r * .62, cy + r * .48], [cx + r * .78, cy + r * .94]],
-  ]
-  for (const arm of arms) {
-    const sh = arm.map(([ax, ay]): Point => [ax + r * .04, ay - r * .12])
-    p.path(sh, '#120804', Math.max(2.0, r * .11), { opacity: .28 })
-    p.path(arm, '#29180e', Math.max(1.8, r * .095), { opacity: .82 })
-    p.path(arm, '#efe2d4', Math.max(1.05, r * .055), { opacity: .92 })
-  }
-  p.card(cx + r * .04, cy - r * .10, r * .58, r * .86, '#120804', { radius: r * .30, opacity: .28, border: 0 })
-  p.card(cx, cy + r * .04, r * .48, r * .76, '#ccb9a8', { radius: r * .26, accent: '#fff7ee', border: 1.0, sheen: .82, opacity: .94 })
-  p.card(cx, cy - r * .34, r * .28, r * .30, '#e9ddd0', { radius: r * .15, accent: '#42291c', border: .85, sheen: .60, opacity: .96 })
-  f.circle(cx, cy + r * .12, r * .14, '#fff9f2', { opacity: .55 })
-}
-
 export function web(f: Frame) {
   const { p } = f
   p.root.rotation.set(0, 0, 0)
   p.root.position.set(0, 0, 0)
 
-  const tokens = paged(f, 6)
+  const { tokens, seed } = spatialPhrase(f, 8)
   if (!tokens.length) return
-  const seed = hash(f.cue.text)
   const size = Math.min(f.em(29), f.h * .082)
   const layout = layoutWebScene(
     tokens,
@@ -569,32 +580,45 @@ export function web(f: Frame) {
   )
 
   // Draw gossamer radial spokes & concave silk web rings with warm highlight readability
-  for (const tip of layout.rays) {
-    p.path([layout.hub, tip], '#dfd1c4', .95, { opacity: .30 })
+  for (const [i,tip] of layout.rays.entries()) {
+    const onset=tokens[Math.min(i,tokens.length-1)].startMs
+    const growth=f.quiet?1:settle(f.advance(260,onset))
+    p.path([layout.hub,tip], '#dfd1c4', .75*f.unit, {opacity:.18})
+    p.path([layout.hub, tip], '#dfd1c4', .95, { opacity: .30 },growth)
   }
   layout.rings.forEach((ring, n) => {
-    p.path(ring, n === layout.rings.length - 1 ? '#f2dfcc' : '#d8c5b4', n ? 1.05 : .80, { opacity: .20 + n * .065 })
+    // The architectural web exists independently of word count. Lyric-owned
+    // threads grow on top; a one-word phrase never collapses into a few spokes.
+    const onset=tokens[0].startMs+(n%layout.rays.length)*12/f.speed
+    const growth=f.quiet?1:settle(f.advance(600,onset))
+    p.path(ring, '#d8c5b4', .8*f.unit, { opacity: .15 })
+    p.path(ring, '#f2dfcc', .85*f.unit, { opacity: .16 + (n%4) * .018 },growth)
   })
 
   // Draw traversing active strand & pearl/halo knot anchors
   layout.nodes.forEach((node, idx) => {
     const prevAnchor: Point = idx > 0 ? layout.nodes[idx - 1].knot : layout.hub
-    const prog = node.live ? settle(f.advance(160, node.token.startMs)) : 1
-    const bow = node.live ? (1 - prog) * (idx % 2 ? 1 : -1) * 14 * f.unit * f.motion : 0
+    const age = Math.max(0, f.time-node.token.startMs) * f.speed
+    const prog = node.live ? cardImpulse(age, 1, f.quiet).progress : 1
+    // Local silk tension only: the asymmetric net and hub stay registered.
+    const recoil = !f.quiet && age < 420 ? Math.exp(-age/80)*Math.sin(age/31) : 0
+    const bow = (idx%2?1:-1)*12*f.unit + recoil * (idx % 2 ? 1 : -1) * 9 * f.unit * f.motion
     const strand = lineBetween(prevAnchor, node.knot, 12, bow)
     if (node.live) {
       p.path(strand, f.backing, 4.4 * f.unit, { opacity: .22 }, Math.max(.22, prog))
     }
-    p.path(strand, node.live ? '#fff1df' : '#dfd2c6', node.live ? 1.9 : 1.05, { opacity: node.live ? .95 : .46 }, node.live ? Math.max(.22, prog) : 1)
+    p.path(strand, node.live ? '#fff1df' : '#dfd2c6', node.live ? 1.4 : .75, { opacity: node.live ? .82 : .30 }, node.live ? Math.max(.22, prog) : 1)
     if (node.live) {
-      p.path(ellipse(7.8 * f.unit, 7.8 * f.unit, 24, node.knot[0], node.knot[1]), '#ffeccf', 1.15, { opacity: .78 })
+      const halo = (7.8 + 3 * (1-prog) * f.motion) * f.unit
+      p.path(ellipse(halo, halo, 24, node.knot[0], node.knot[1]), '#ffeccf', 1.15, { opacity: .78 })
       f.circle(node.knot[0], node.knot[1], 7.0 * f.unit, f.backing, { opacity: .25 })
     }
     f.circle(node.knot[0], node.knot[1], (node.live ? 3.5 : 2.1) * f.unit, node.live ? '#ffffff' : '#efe3d6', { opacity: node.live ? 1 : .72 })
   })
 
   // Draw dominant sculptural hub above backdrop strands
-  drawHubMotif(f, layout.hub, layout.hubRadius)
+  if (f.options.webSpider !== false) drawNormalWeaver(f, layout.hub, layout.hubRadius,
+    f.token?.startMs ?? f.cue.tokens[f.ti]?.startMs ?? f.cue.startMs)
 
   // Draw decluttered labels (settled active white foreground + quiet history)
   layout.nodes
@@ -610,6 +634,8 @@ export function web(f: Frame) {
         })
       }
       const opacity = node.live ? 1 : node.seen ? .56 : .24
+      if(Math.hypot(node.label.x-node.knot[0],node.label.y-node.knot[1])>45*f.unit)
+        p.path([node.knot,[node.label.x,node.label.y]],f.muted,.6*f.unit,{opacity:.18})
       nodeText(f, node.token, node.label.x, node.label.y, drawSize, node.maxW * node.label.scale, node.live, opacity)
     })
 }
@@ -625,9 +651,9 @@ export interface ConstellationStarNode {
 export interface ConstellationCluster {
   readonly cues: readonly Cue[]
   readonly nodes: readonly ConstellationStarNode[]
+  readonly links: readonly (readonly [number, number])[]
 }
-
-const CONSTELLATION_OFFSETS = [.42, .85, -.38, -.82, .64, -.18, .92, -.68, .25, -.54, .78]
+const constellationPlans = new WeakMap<readonly Cue[], Map<string, ConstellationCluster>>()
 
 /**
  * Partition contiguous timed cues into fixed star clusters (up to 3 cues or 11 stars),
@@ -640,15 +666,21 @@ export function buildConstellationCluster(
   heightPx: number,
   centerY: number,
   unit: number,
+  focusTokenIndex = 0,
 ): ConstellationCluster {
   const maxStars = lane < 520 ? 7 : 11
+  let plans = constellationPlans.get(cues)
+  if (!plans) constellationPlans.set(cues, plans = new Map())
+  const key = `${activeCueIndex}/${focusTokenIndex}/${lane}/${heightPx}/${centerY}/${unit}`
+  const cached = plans.get(key)
+  if (cached) return cached
   let start = 0
   while (start < cues.length) {
     let count = 0
     let end = start
     while (end < cues.length && end - start < 3) {
       const c = cues[end]
-      if (c.rtl || c.mixed || !c.timed) {
+      if (c.rtl || c.mixed) {
         if (end === start) end++
         break
       }
@@ -661,52 +693,38 @@ export function buildConstellationCluster(
     }
     if (activeCueIndex < end) {
       const slice = cues.slice(start, end)
-      const clusterSeed = hash(`${slice[0].id}:${slice[0].text}`)
-      const rx = lane * .38
-      const ry = Math.min(heightPx * .22, 136 * unit)
+      let clusterSeed = hash(`${slice[0].id}:${slice[0].text}`)
       const allTokens: { cueIndex: number; token: Token }[] = []
       for (const c of slice) for (const t of c.tokens) allTokens.push({ cueIndex: c.index, token: t })
-      const n = Math.max(1, allTokens.length)
-      const nodes: ConstellationStarNode[] = []
-      const rotIdx = clusterSeed % CONSTELLATION_OFFSETS.length
-      for (let i = 0; i < allTokens.length; i++) {
-        const { cueIndex, token } = allTokens[i]
-        if (n === 1) {
-          nodes.push({ id: token.id, cueIndex, token, x: 0, y: centerY })
-          continue
-        }
-        const s = i / (n - 1)
-        const baseX = mix(-rx * .86, rx * .92, s) + (rand(clusterSeed, i) - .5) * (rx * 1.9 / n)
-        const band = CONSTELLATION_OFFSETS[(i + rotIdx) % CONSTELLATION_OFFSETS.length]
-        const jitterY = (rand(clusterSeed, i + 17) - .5) * .28
-        let x = clamp(baseX, -rx, rx)
-        let y = centerY + clamp(band + jitterY, -1, 1) * ry
-        // Push gently away from prior stars so constellation dots stay distinct
-        for (let iter = 0; iter < 5; iter++) {
-          for (const prev of nodes) {
-            const dx = x - prev.x, dy = y - prev.y
-            const d = Math.hypot(dx, dy)
-            const minD = 42 * unit
-            if (d < minD) {
-              const push = (minD - d) * .65
-              const angle = d > .01 ? Math.atan2(dy, dx) : (i % 2 ? 1.2 : -1.2)
-              x = clamp(x + Math.cos(angle) * push, -rx, rx)
-              y = clamp(y + Math.sin(angle) * push, centerY - ry, centerY + ry)
-            }
-          }
-        }
-        nodes.push({ id: token.id, cueIndex, token, x, y })
-      }
-      return { cues: slice, nodes }
+      // A single provider line can contain hundreds of words. Bound formation
+      // density independently of source line/word timing and page by stable ID.
+      const focused = allTokens.findIndex(n => n.cueIndex === activeCueIndex && n.token.tokenIndex === focusTokenIndex)
+      const page = Math.floor(Math.max(0,focused) / maxStars)
+      const members = allTokens.slice(page*maxStars,(page+1)*maxStars)
+      clusterSeed = (clusterSeed + page * 97) >>> 0
+      const points = formationPoints(members.length,clusterSeed,lane,heightPx,unit,centerY)
+      const nodes = members.map(({cueIndex,token},i) => ({id:token.id,cueIndex,token,x:points[i][0],y:points[i][1]}))
+      const links: [number,number][] = nodes.slice(1).map((_,i) => [i,i+1])
+      // One quiet return filament gives a graph, not only an x-monotone chain.
+      // Endpoints must both be revealed before this secondary edge can draw.
+      if (nodes.length>=7 && clusterSeed%3!==2) links.push([1,nodes.length-2])
+      const plan = { cues: slice, nodes, links }
+      if (plans.size >= 256) plans.clear()
+      plans.set(key, plan)
+      return plan
     }
     start = end
   }
-  return { cues: [], nodes: [] }
+  return { cues: [], nodes: [], links: [] }
 }
 
 const sky = Array.from({ length: 16 }, (_, i) => [rand(0x7024, i), rand(0x7024, i + 89), rand(0x7024, i + 171)] as const)
 
 export function constellation(f: Frame) {
+  if (f.options.constellationMode !== 'procedural') {
+    astronomicalConstellation(f)
+    return
+  }
   const { p } = f
   p.root.rotation.set(0, 0, 0)
   p.root.position.set(0, 0, 0)
@@ -722,16 +740,32 @@ export function constellation(f: Frame) {
     })
   }
 
-  const cluster = buildConstellationCluster(f.cues, f.cue.index, f.lane, f.h, f.y, f.unit)
+  const cluster = buildConstellationCluster(f.cues, f.cue.index, f.lane, f.h, f.y, f.unit, f.ti)
   if (!cluster.nodes.length) return
 
   // Visible revealed subset in current cluster
-  const visibleNodes = cluster.nodes.filter(n => n.token === f.token || f.time >= n.token.startMs - 60)
+  const visibleNodes = cluster.nodes.filter(n => n.cueIndex <= f.cue.index && f.time >= n.token.startMs)
 
-  // Connecting constellation edges between consecutive stars
-  for (let i = 1; i < visibleNodes.length; i++) {
-    const a = visibleNodes[i - 1], b = visibleNodes[i]
-    const q = f.quiet ? Number(f.time >= b.token.startMs) : smooth(f.advance(160, b.token.startMs - 80))
+  // Keep a retiring formation stationary while the new seed ignites.
+  const first = cluster.nodes[0]
+  if (!f.quiet && f.time-first.token.startMs<320) {
+    const previousCueIndex = first.token.tokenIndex > 0 ? first.cueIndex : first.cueIndex-1
+    const previousCue = f.cues[previousCueIndex]
+    if (previousCue) {
+      const previousIndex = first.token.tokenIndex>0 ? first.token.tokenIndex-1 : previousCue.tokens.length-1
+      const previous = buildConstellationCluster(f.cues,previousCueIndex,f.lane,f.h,f.y,f.unit,previousIndex)
+      if (previous.nodes[0]?.id !== first.id) {
+        const fade = (1-smooth((f.time-first.token.startMs)/320))*.34
+        for (const [a,b] of previous.links) p.path([[previous.nodes[a].x,previous.nodes[a].y],[previous.nodes[b].x,previous.nodes[b].y]],f.muted,.8,{opacity:fade*.5})
+        for (const node of previous.nodes) if (node.token.startMs<=f.time) drawStar4Pt(f,node.x,node.y,2.7*f.unit,f.foreground,fade,false)
+      }
+    }
+  }
+  // Filament growth and star ignition share the same permitted presentation onset.
+  for (const [ai,bi] of cluster.links) {
+    const a = cluster.nodes[ai], b = cluster.nodes[bi]
+    if (a.token.startMs>f.time || b.token.startMs>f.time || a.cueIndex>f.cue.index || b.cueIndex>f.cue.index) continue
+    const q = f.quiet ? 1 : settle(f.advance(155, b.token.startMs))
     const liveEdge = b.token === f.token
     const ageFade = b.cueIndex < f.cue.index ? .34 : .64
     p.path([[a.x, a.y], [b.x, b.y]], f.muted, .7, { opacity: .14 })
@@ -758,10 +792,11 @@ export function constellation(f: Frame) {
     obstacles.push({ x: node.x, y: node.y, w: 12 * f.unit, h: 12 * f.unit })
 
     // Fade history labels earlier than star dots (Verci-style persistent star chart)
-    const labelOpacity = live ? 1 : cueAge === 0 ? (seen ? .66 : .28) : (cueAge === 1 ? .26 : .11)
+    const wordAge = visibleNodes.length - 1 - idx
+    const labelOpacity = live ? 1 : wordAge<2 ? .72 : wordAge<4 ? .30 : .10
     if (labelOpacity <= .12) return
 
-    const fontSize = size * (live ? 1.10 : cueAge === 0 ? .76 : .64)
+    const fontSize = size * (live ? 1.10 : wordAge<2 ? .84 : .68)
     const maxW = visibleNodes.length === 1 ? f.lane * .80 : Math.max(68 * f.unit, rx * .46)
     const w = Math.min(maxW, f.atlas.width(node.token.text, fontSize, live ? f.heavy : f.medium))
     const h = fontSize * 1.15
@@ -793,177 +828,43 @@ export function constellation(f: Frame) {
   labelMeta.forEach((m, idx) => {
     const pos = placed[idx]
     if (!pos || !pos.visible) return
-    const opacity = m.live ? 1 : m.cueAge === 0 ? (m.seen ? .66 : .28) : (m.cueAge === 1 ? .26 : .11)
+    const age = visibleNodes.length-1-visibleNodes.indexOf(m.node)
+    const opacity = m.live ? 1 : age<2 ? .72 : .30
     nodeText(f, m.node.token, pos.x, pos.y, m.fontSize * pos.scale, m.maxW * pos.scale, m.live, opacity)
   })
-}
-
-// Map Journey cached route splines & roads
-function wayPoint(i: number): Point {
-  return [i * 92 + 14 * Math.sin(i * 2.4), 42 * Math.sin(i * .82) + 30 * Math.sin(i * 1.87)]
-}
-
-const routeCache = new Map<number, SampledSpline>()
-function routeSegmentSpline(i: number): SampledSpline {
-  const cached = routeCache.get(i)
-  if (cached) return cached
-  const a = wayPoint(i), b = wayPoint(i + 1)
-  const midX = mix(a[0], b[0], .5)
-  const midY = mix(a[1], b[1], .5) + 19 * Math.cos(i * 2.3)
-  const sampled = sampleCubicSpline([wayPoint(i - 1), a, [midX, midY], b, wayPoint(i + 2)], 12)
-  // Slice specifically between anchors[1] (a) and anchors[3] (b)
-  const startIdx = 12
-  const endIdx = 36
-  const segPts = sampled.points.slice(startIdx, endIdx + 1)
-  const baseLen = sampled.lengths[startIdx]
-  const segLens = sampled.lengths.slice(startIdx, endIdx + 1).map(l => l - baseLen)
-  const out: SampledSpline = {
-    points: segPts,
-    lengths: segLens,
-    totalLength: segLens[segLens.length - 1] ?? 0,
-    anchorArcs: [0, segLens[segLens.length - 1] ?? 0],
-  }
-  if (routeCache.size > 64) routeCache.clear()
-  routeCache.set(i, out)
-  return out
 }
 
 export function mapJourney(f: Frame) {
   const { p, cue } = f
   p.root.rotation.set(0, 0, 0)
   p.root.position.set(0, 0, 0)
-
-  const sceneWidth = f.lane * .96, height = Math.min(f.h * .45, 274 * f.unit)
-  const half = sceneWidth / 2, rad = 23 * f.unit
-  const clip = [f.y - height / 2 + 2, f.y + height / 2 - 2] as const
-  const t = f.quiet ? 1 : smooth(f.advance(340))
-  const arrive = f.quiet ? 1 : settle(f.advance(160))
-
-  const activeSpline = cue.index > 0 ? routeSegmentSpline(cue.index - 1) : undefined
-  const activeSlice = activeSpline ? sliceSplineByArc(activeSpline, activeSpline.totalLength * t) : undefined
-  const activePos = activeSlice ? activeSlice.tip : wayPoint(cue.index)
-  const end = wayPoint(cue.index)
-  const camPos = f.quiet ? end : activePos
-
-  const ax = camPos[0], ay = camPos[1]
-  const px = -Math.min(96 * f.unit, half * .18), py = f.y - 34 * f.unit
-  const project = ([x, y]: Point): Point => [(x - ax) * f.unit + px, (y - ay) * f.unit + py]
-  const clampScreen = ([x, y]: Point): Point => [clamp(x, -half + 12 * f.unit, half - 12 * f.unit), y]
-
-  p.card(0, f.y, sceneWidth, height, '#122c32', { radius: rad, accent: '#546e64', fill: .81, border: 1.2, sheen: .77, opacity: .92 })
-
-  const worldX = (half - 10 * f.unit) / f.unit
-  const xmin = ax - worldX - px / f.unit, xmax = ax + worldX - px / f.unit
-  const yMin = ay - height * .49 / f.unit + (f.y - py) / f.unit
-  const yMax = ay + height * .49 / f.unit + (f.y - py) / f.unit
-  const major = f.low ? 53 : 34
-  for (let r = Math.floor(yMin / major); r <= Math.ceil(yMax / major); r++) {
-    const points = Array.from({ length: 34 }, (_, k): Point => {
-      const x = mix(xmin, xmax, k / 33), v = r * major
-      return project([x, v + Math.sin(x * .014 + r * .85) * 18 + Math.sin(x * .04 + r) * 7])
-    })
-    const color = r % 3 ? '#bdc4a9' : '#ead6af'
-    p.path(points, color, r % 3 ? 1.05 : 2.0, { clip, opacity: r % 3 ? .22 : .42 })
-  }
-  for (let col = Math.floor(xmin / 47); col <= Math.ceil(xmax / 47); col++) {
-    if (f.low && col % 2) continue
-    const road = Array.from({ length: 22 }, (_, k): Point => {
-      const y = mix(yMin, yMax, k / 21), x = col * 47 + Math.sin(y * .017 + col) * 17 + y * .25
-      return project([clamp(x, xmin, xmax), y])
-    })
-    p.path(road, '#bbc2ac', col % 3 ? 1 : 1.5, { clip, opacity: col % 3 ? .26 : .39 })
-  }
-
-  if (!f.low) {
-    for (let bx = Math.floor(xmin / 94); bx <= Math.ceil(xmax / 94); bx++) {
-      for (let by = Math.floor(yMin / 68); by <= Math.ceil(yMax / 68); by++) {
-        const [sx, sy] = project([bx * 94 + 26, by * 68 + 18])
-        if (Math.abs(sx) < half - 18 * f.unit && sy > clip[0] + 10 && sy < clip[1] - 10) {
-          p.card(sx, sy, 28 * f.unit, 16 * f.unit, '#18373e', { clip, radius: 2, opacity: .34, border: 0 })
-        }
-      }
-    }
-  }
-  const water = Array.from({ length: 44 }, (_, k): Point => {
-    const x = mix(xmin, xmax, k / 43)
-    return project([x, -45 + Math.sin(x * .009) * 38 + Math.cos(x * .017) * 8])
-  })
-  p.path(water, '#4e7c82', 20 * f.unit, { clip, opacity: .66 })
-  p.path(water, '#87b2ab', 1.3, { clip, opacity: .58 })
-
-  const through = Math.min(6, cue.index + 2)
-  for (let j = through; j >= 0; j--) {
-    const index = cue.index + 1 - j
-    if (index < 0) continue
-    const spline = routeSegmentSpline(index)
-    const fullScreen = spline.points.map(project).map(clampScreen)
-    p.path(fullScreen, '#101c2c', index < cue.index ? 4.8 : 1.5, { clip, opacity: .78 })
-    if (index === cue.index - 1 && activeSlice) {
-      const traveledScreen = activeSlice.points.map(project).map(clampScreen)
-      if (traveledScreen.length >= 2) {
-        p.path(traveledScreen, '#f0a968', 5.4 * f.unit, { clip, opacity: .24 })
-        p.path(traveledScreen, '#f4c694', 2.45, { clip, opacity: .98 })
-      }
-      p.path(fullScreen, '#aad1b7', 1.1, { clip, opacity: .28 })
-    } else {
-      p.path(fullScreen, index < cue.index ? '#f0bb86' : '#aad1b7', index < cue.index ? 2.2 : 1.1, {
-        clip,
-        opacity: index < cue.index ? .68 : .34,
-      })
-    }
-    if (index < cue.index) {
-      const [wx, wy] = project(wayPoint(index))
-      if (Math.abs(wx) < half - 18 * f.unit) f.circle(wx, wy, 3.4 * f.unit, '#f7c390', { clip, opacity: .60 })
-    }
-  }
-
-  // Destination pin & moving traveler dot
-  const [pinX, pinY] = project(end)
-  const [travX, travY] = project(camPos)
-  const pin = 9 * f.unit
-  if (!f.quiet && t < .98) {
-    f.circle(travX, travY, 4.5 * f.unit, '#fbd3b5', { clip, opacity: .92 })
-  }
-  f.circle(pinX, pinY, pin * (1 + (1 - arrive) * f.motion * .60), '#f7bd91', { clip, opacity: .30 + arrive * .22 })
-  f.circle(pinX, pinY, pin * .56, '#fbd3b5', { clip })
-  f.circle(pinX, pinY, pin * .22, '#503c41', { clip })
-
-  // Occlusion-aware route label card placement inside map plate bounds
-  const size = Math.min(f.em(30), f.h * .079), padding = 12 * f.unit
-  const rowW = sceneWidth * .82
-  const rows = f.page(cue, f.rows(cue, size, rowW, f.heavy), 2)
-  const width = Math.max(size * 2, ...rows.map(row => row.width)) + padding * 2
-  const boxH = rows.length * size * 1.12 + padding * 1.38
-  const cardBounds: Rect = { x: 0, y: f.y, w: sceneWidth - 16 * f.unit, h: height - 16 * f.unit }
-  const pinObs: Rect = { x: pinX, y: pinY, w: pin * 2.8, h: pin * 2.8 }
-  const [placedCard] = placeLabels(
-    [{
-      id: 'map:card',
-      anchorX: px + width * .24,
-      anchorY: f.y + height * .25,
-      w: width,
-      h: boxH,
-      priority: 3,
-      candidates: [
-        { dx: 0, dy: 0, penalty: 0 },
-        { dx: 0, dy: height * .08, penalty: 2 },
-        { dx: -width * .35, dy: 0, penalty: 4 },
-        { dx: width * .3, dy: 0, penalty: 4 },
-        { dx: 0, dy: -height * .46, penalty: 8 },
-      ],
-      allowShrink: false,
-    }],
-    [pinObs],
-    cardBounds,
-    8 * f.unit,
-  )
-  const [labelX, baseline] = clampBoxToBounds(placedCard.x, placedCard.y, width, boxH, cardBounds)
-  const leaderY = baseline > pinY ? baseline - boxH * .5 - 5 * f.unit : baseline + boxH * .5 + 5 * f.unit
-  p.path([[pinX, pinY + (baseline > pinY ? pin : -pin)], [pinX, leaderY], [labelX, leaderY]],
-    '#f6d4ab', 1, { clip, opacity: .66 }, Math.max(.30, arrive))
-  p.card(labelX, baseline, width, boxH, '#152631', { radius: 7 * f.unit, border: .95, accent: '#608080', sheen: .75, fill: .94 })
+  const width = f.lane * .96
+  const size = Math.min(f.em(42), f.h * .075)
+  const pad = 24 * f.unit
+  const rows = f.page(cue, f.rows(cue, size, width - pad * 2, f.heavy), 2)
+  // Reserve two caption lines even when only one is revealed/measured. The
+  // cartographic viewport must not jump when a new cue wraps differently.
+  const captionH = size * 2.24 + 36 * f.unit
+  const height = Math.min(f.h * .57, 375 * f.unit)
+  const mapH = Math.max(height - captionH, height * .48)
+  const fullH = mapH + captionH
+  const bottom = f.y - fullH * .5
+  const mapY = bottom + captionH + mapH * .5
+  const clip = [bottom + 1, f.y + fullH * .5 - 1] as const
+  // A unified navigational plate, rather than a floating lyric and abstract line.
+  p.card(0, f.y - 6 * f.unit, width + 7, fullH + 8, '#080e18', { opacity: .26, radius: 23 * f.unit })
+  p.card(0, f.y, width, fullH, '#1e2530', { radius: 20 * f.unit, accent: '#596778', border: .8, fill: 1 })
+  drawCity(f, 0, mapY, width - 3, mapH, journeyProgress(f.cues, cue, f.time), false, { clip },
+    true, (cue.index + 1) / f.cues.length)
+  const label = `${frameWorld(f).plan.manifest.name.toUpperCase()}  /  FICTIONAL WORLD`
+  f.word(label, -width * .5 + pad + 112 * f.unit, bottom + 16 * f.unit,
+    10 * f.unit, '#a0adbd', {}, f.regular, 224 * f.unit)
   rows.forEach((row, i) => {
-    const run = f.atlas.get(row.text, size, f.heavy, f.dpr)
-    f.row(cue, row, run, labelX, baseline + (rows.length / 2 - i - .5) * size * 1.12, f.foreground, f.backing, { clip }, f.heavy, size)
+    const x = -width * .5 + pad + row.width * .5
+    const y = bottom + captionH - size * .63 - 7 * f.unit - i * size * 1.12
+    if (cue.rtl || cue.mixed || !cue.timed) {
+      const run = f.atlas.get(row.text, size, f.heavy, f.dpr)
+      p.glyph(run, cue.rtl ? width * .5 - pad - row.width * .5 : x, y, '#f5f7fc', { clip })
+    } else drawRowWords(f, cue, row, x, y, size, f.heavy, 0, f.y, 0, clip, 1, '#f5f7fc', 0, 0)
   })
 }

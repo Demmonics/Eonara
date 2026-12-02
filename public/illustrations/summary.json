@@ -1,0 +1,15 @@
+{
+  "catalogEntries": 2216,
+  "conservativeSubjects": 1107,
+  "assets": {
+    "noto": 1365,
+    "ph": 3100,
+    "fluent": 180,
+    "doodle": 109
+  },
+  "bytes": 8028037,
+  "gzipBytes": 4241216,
+  "aliases": 41534,
+  "uniqueNormalizedAliases": 26833,
+  "sample": false
+}

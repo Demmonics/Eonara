@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-caption-status"
+description = "Enables the get_caption_status command without any pre-configured scope."
+commands.allow = ["get_caption_status"]
+
+[[permission]]
+identifier = "deny-get-caption-status"
+description = "Denies the get_caption_status command without any pre-configured scope."
+commands.deny = ["get_caption_status"]

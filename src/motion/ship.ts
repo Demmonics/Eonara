@@ -1,6 +1,6 @@
 import { Frame } from './frame'
 import {
-  evalShipRail,
+  evalShipRailSample,
   layoutShipWall,
   shipPan,
   shipWords,
@@ -8,6 +8,7 @@ import {
   type ShipWallNode,
 } from './heroGeometry'
 import type { Row, TextAtlas } from './text'
+import { wallAge, wallBump, wallHistoryOpacity, wallLanding } from './shipPose'
 import { clamp, cueWindow, hash, mix, settle, smooth, tokenIndex, type Cue, type Token } from './timeline'
 
 interface WallPlan {
@@ -17,6 +18,7 @@ interface WallPlan {
   nodes: ShipWallNode[]
   cueIndexStart: number
   cueByIndex: Map<number, Cue>
+  reveals: number[]
 }
 
 interface ShapedPlan {
@@ -30,17 +32,17 @@ interface ShapedPlan {
 const wallCache = new WeakMap<TextAtlas, WeakMap<Cue, Map<string, WallPlan>>>()
 const shapedCache = new WeakMap<TextAtlas, WeakMap<Cue, { key: string; plan: ShapedPlan }>>()
 
-const STOP_WORDS = new Set([
+export const STOP_WORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'for', 'from', 'in', 'into',
   'is', 'it', 'of', 'on', 'or', 'so', 'that', 'the', 'to', 'up', 'was', 'we', 'with',
 ])
 
-function isWallEligible(cue: Cue): boolean {
-  return cue.timed && !cue.rtl && !cue.mixed && cue.text.length <= 420
+export function isWallEligible(cue: Cue): boolean {
+  return !cue.mixed && cue.text.length <= 420
 }
 
-function contiguousWallCues(cues: readonly Cue[], cueIndex: number, timeMs: number): Cue[] {
-  const windowed = cueWindow(cues, cueIndex, timeMs, 3, 4500)
+export function contiguousWallCues(cues: readonly Cue[], cueIndex: number, timeMs: number): Cue[] {
+  const windowed = cueWindow(cues, cueIndex, cues[cueIndex]?.startMs ?? timeMs, 3, 4500)
   const out: Cue[] = []
   for (let i = windowed.length - 1; i >= 0; i--) {
     const c = windowed[i]
@@ -54,12 +56,12 @@ function contiguousWallCues(cues: readonly Cue[], cueIndex: number, timeMs: numb
   return out
 }
 
-function stripPunctuation(text: string): string {
+export function stripPunctuation(text: string): string {
   return text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').toLowerCase()
 }
 
-/** Pick 0–1 sparse persistent accent word per phrase (or 2 on long 10+ word phrases), never the isolated lead word. */
-function selectAccents(words: readonly { text: string; display: boolean }[], cueText: string): Set<number> {
+/** Pick 0–1 sparse persistent accent word per phrase (or 2 on long 9+ word phrases), never the isolated lead word. */
+export function selectAccents(words: readonly { text: string; display: boolean }[], cueText: string): Set<number> {
   const chosen = new Set<number>()
   if (words.length < 3) return chosen
   const candidates: { idx: number; score: number }[] = []
@@ -83,12 +85,11 @@ function selectAccents(words: readonly { text: string; display: boolean }[], cue
   return chosen
 }
 
-function assignRevealTimes(cue: Cue, words: readonly { token?: Token }[]): number[] {
+export function assignRevealTimes(cue: Cue, words: readonly { token?: Token }[]): number[] {
   const times = new Array<number>(words.length)
   for (let i = 0; i < words.length; i++) {
     if (words[i].token) times[i] = words[i].token!.startMs
   }
-  // Interpolate reveal timestamps strictly between neighboring timed words so untimed affixes never leak early.
   let prevTimed = -1
   for (let i = 0; i <= words.length; i++) {
     if (i === words.length || times[i] !== undefined) {
@@ -121,9 +122,9 @@ function wallPlanFor(f: Frame, cues: readonly Cue[]): WallPlan {
   const existing = byAnchor.get(key)
   if (existing) return existing
 
-  const measure = f.lane * (f.overlay ? .90 : .84)
-  const baseSize = Math.min(f.em(64), f.h * .110)
-  const step = baseSize * 1.08
+  const measure = f.lane * (f.overlay ? .92 : .88)
+  const baseSize = Math.min(f.em(76), f.h * .134)
+  const step = baseSize * .92
   const items: ShipWallInput[] = []
 
   for (const cue of cues) {
@@ -150,10 +151,12 @@ function wallPlanFor(f: Frame, cues: readonly Cue[]): WallPlan {
       const isStop = STOP_WORDS.has(clean)
       const display = prelim[i].display || accented
       const face = display ? f.heavy : f.medium
-      const nominal = baseSize * (isLead ? 1.07 : accented ? .94 : display ? .98 : isStop ? .78 : .86)
-      const fitted = f.fit(w.text, nominal, face, measure * .86)
+      // Editorial hierarchy: ~2.55x scale ratio between hero/accent words and quiet connectors
+      const nominal = baseSize * (accented ? 1.46 : isLead ? 1.42 : display ? 1.36 : isStop ? .57 : .96)
+      const fitted = f.fit(w.text, nominal, face, measure * .88)
       items.push({
         id: w.token?.id ?? `${cue.id}:w${i}`,
+        registrationIndex: (hash(cue.text) % 8) + i,
         cueIndex: cue.index,
         wordIndex: i,
         text: w.text,
@@ -167,10 +170,17 @@ function wallPlanFor(f: Frame, cues: readonly Cue[]): WallPlan {
     }
   }
 
-  const flip = !!(hash(cues[0].text) & 1)
-  const nodes = layoutShipWall(items, measure, step, flip)
-  const plan: WallPlan = { measure, baseSize, step, nodes, cueIndexStart: cues[0].index,
-    cueByIndex:new Map(cues.map(c => [c.index,c])) }
+  // Connected architectural S-curve column with stronger editorial asymmetry
+  const nodes = layoutShipWall(items, measure, step, false, .58)
+  const plan: WallPlan = {
+    measure,
+    baseSize,
+    step,
+    nodes,
+    cueIndexStart: cues[0].index,
+    cueByIndex: new Map(cues.map(c => [c.index, c])),
+    reveals: nodes.map(n => n.revealMs),
+  }
   if (byAnchor.size > 16) byAnchor.clear()
   byAnchor.set(key, plan)
   return plan
@@ -244,33 +254,38 @@ export function ship(f: Frame) {
 
   const motion = f.quiet ? 0 : Math.min(f.motion, 1.15)
   const anchorY = f.y - plan.baseSize * .24
-  const railY = evalShipRail(nodes, f.time, f.speed, f.quiet, anchorY)
+  const rail = evalShipRailSample(nodes, f.time, f.speed, f.quiet, anchorY)
 
-  // Gentle pan tracks the active node without jarring leaps.
   const activeNode = nodes[activeIdx]
   const prevNode = activeIdx > 0 ? nodes[activeIdx - 1] : undefined
   const nextReveal = nodes[activeIdx + 1]?.revealMs ?? cue.endMs
   const aimScale = (node?: ShipWallNode) => ({
-    x: clamp((node?.x ?? 0) * .12, -24 * f.unit, 24 * f.unit),
+    x: clamp((node?.x ?? 0) * .18, -28 * f.unit, 28 * f.unit),
     y: 0,
   })
   const aim = f.quiet
     ? { x: 0, y: 0 }
     : shipPan(aimScale(prevNode), aimScale(activeNode), f.time, activeNode.revealMs, nextReveal, f.speed)
 
+  // Coordinated 3D camera punch & editorial column cant (~5.5–7.0 deg transient impact roll)
+  const bump = activeIdx > 0 ? wallBump(f.time, activeNode.revealMs, f.speed, f.quiet, f.impact) : 0
+  const railVelNorm = clamp(rail.vy / Math.max(.2, f.h * .0016), 0, 1.8)
+  const blurGain = f.blurGain()
+  const baseBlurY = clamp(rail.vy * 26 * blurGain, 0, plan.baseSize * .62)
+
   const idle = Math.sin(f.time * .00086)
   p.root.rotation.set(
-    motion * (.028 + idle * .011),
-    motion * (Math.cos(f.time * .00062) * .026 - aim.x / f.w * 1.1),
-    motion * .022,
+    motion * (.062 + idle * .014 - railVelNorm * .018),
+    motion * (-.105 + Math.cos(f.time * .00032) * .036 - aim.x / f.w * .45),
+    motion * (-.038 - bump * .088 + Math.sin(f.time * .00027) * .012),
   )
   p.root.position.set(
-    motion * (-aim.x + idle * 6 * f.unit),
-    0,
-    motion * (idle * 8 * f.unit - 5 * f.unit),
+    motion * (-aim.x + idle * 5 * f.unit),
+    motion * (bump * 4.5 * f.unit),
+    motion * (idle * 6 * f.unit - 6 * f.unit + bump * 8 * f.unit),
   )
 
-  const clip = [f.y - f.h * .42, f.y + f.h * .38] as const
+  const clip = [f.y - f.h * .44, f.y + f.h * .40] as const
   const maxVisible = 7
   const firstIdx = Math.max(0, activeIdx - (maxVisible - 1))
 
@@ -278,10 +293,13 @@ export function ship(f: Frame) {
 
   for (let i = firstIdx; i <= activeIdx; i++) {
     const node = nodes[i]
+    if (node.revealMs > f.time) continue
     const ageIdx = activeIdx - i
-    const arrive = f.quiet ? 1 : settle(f.advance(145, node.revealMs))
+    const arrive = f.quiet ? 1 : settle(f.advance(210, node.revealMs))
+    const age = wallAge(plan.reveals, i, f.time, f.speed, f.quiet)
+    const landing = wallLanding(f.time, node.revealMs, f.speed, f.quiet, f.impact)
 
-    // Late focus prominence growth (~37%) on lead/important words once arrived, holding cleanly after.
+    // Lead/key-word prominence expansion timed to neighbor arrival
     const nextMs = nodes[i + 1]?.revealMs ?? (cueByIndex.get(node.cueIndex)?.endMs ?? node.revealMs + 400)
     const dwellMs = Math.max(120, nextMs - node.revealMs)
     const canGrow = node.wordIndex === 0 || (node.display && !node.accented && dwellMs >= 260)
@@ -290,40 +308,44 @@ export function ship(f: Frame) {
       if (f.quiet) {
         growth = 1
       } else {
-        const delayMs = Math.min(dwellMs * .32, 160) / f.speed
-        const growDurMs = Math.max(140, Math.min(320, dwellMs * .85)) / f.speed
-        growth = smooth((f.time - node.revealMs - delayMs) / growDurMs)
+        const triggerMs = node.wordIndex === 0 && nodes[i + 1]?.cueIndex === node.cueIndex
+          ? nodes[i + 1].revealMs
+          : node.revealMs + Math.min(dwellMs * .28, 130) / f.speed
+        const growDurMs = (node.wordIndex === 0 ? 220 : Math.max(140, Math.min(280, dwellMs * .80))) / f.speed
+        growth = smooth((f.time - triggerMs) / growDurMs)
       }
     }
     const drawScale = canGrow
-      ? mix(.78, 1.07, growth)
-      : ageIdx === 0 && !f.quiet
-        ? mix(.86, 1.0, arrive)
-        : 1
+      ? mix(.84, 1.09, growth) * (node.wordIndex === 0 ? mix(.92, 1, landing.scale) : 1)
+      : landing.scale
 
-    // Subtle lateral settle toward center as words climb into the wall.
-    const lateralPull = ageIdx === 0 ? 1 : mix(1, .84, clamp(ageIdx / 4))
-    const px = node.x * lateralPull
-    const py = railY + node.y + (ageIdx === 0 && !f.quiet ? -node.size * .14 * (1 - arrive) : 0)
-    const depth = (ageIdx === 0 ? 10 * f.unit * arrive : -ageIdx * 5 * f.unit)
-
-    // Visibility and luminance staging: crisp arrival -> recent readable -> soft atmospheric clip exit.
+    // Overlapping phrase turnover: prior phrase sweeps swiftly upward with motion blur
+    let sweepY = 0
+    let sweepBlur = 0
     let cueFade = 1
     if (node.cueIndex < cue.index) {
+      const overCueMs = Math.max(0, f.time - cue.startMs)
+      const sweepU = f.quiet ? 1 : smooth(overCueMs / (215 / f.speed))
       const owner = cueByIndex.get(node.cueIndex)
-      if (owner) {
-        const overMs = Math.max(0, f.time - owner.endMs)
-        cueFade = clamp(1 - smooth((overMs - 550) / 950), 0, 1)
+      const overOwnMs = owner ? Math.max(0, f.time - owner.endMs) : overCueMs
+      cueFade = f.quiet
+        ? clamp(1 - smooth((overOwnMs - 550) / 950), 0, 1)
+        : clamp(1 - sweepU, 0, 1)
+      if (!f.quiet) {
+        sweepY = sweepU * plan.step * 1.48 * motion
+        sweepBlur = Math.sin(sweepU * Math.PI) * node.size * .42 * blurGain
       }
     }
-    const entryAlpha = mix(node.wordIndex === 0 ? .88 : .58, 1, arrive)
-    const ageOpacity = ageIdx === 0
-      ? entryAlpha
-      : ageIdx <= 2
-        ? mix(.94, .82, ageIdx - 1)
-        : ageIdx <= 4
-          ? mix(.74, .56, ageIdx - 3)
-          : mix(.44, .18, ageIdx - 5)
+
+    const lateralPull = mix(1, .88, clamp(age / 4))
+    const px = node.x * lateralPull
+    const py = rail.y + node.y + node.size * landing.lift * motion + sweepY
+    const depth = node.size * landing.depth * motion
+    const angle = landing.angle * motion
+    const wordBlurY = baseBlurY + sweepBlur + (ageIdx === 0 && !f.quiet ? (1 - arrive) * node.size * .22 * blurGain : 0)
+
+    const entryAlpha = mix(node.wordIndex === 0 ? .88 : .56, 1, arrive)
+    const ageOpacity = entryAlpha * wallHistoryOpacity(age)
     const topClear = clip[1] - (py + node.size * .42 * drawScale)
     const botClear = (py - node.size * .42 * drawScale) - clip[0]
     const clipFade = smooth(topClear / (node.size * .90)) * smooth(botClear / (node.size * .60))
@@ -332,20 +354,26 @@ export function ship(f: Frame) {
 
     const face = node.display ? f.heavy : f.medium
     const run = f.atlas.get(node.text, node.size, face, f.dpr, f.overlay)
+    const blurVec = wordBlurY > .35 ? ([0, wordBlurY] as const) : undefined
 
     if (node.accented) {
-      const padX = node.size * .19 * drawScale
-      const padY = node.size * .18 * drawScale
+      const padX = node.size * .18 * drawScale
+      const padY = node.size * .14 * drawScale
       const cardW = (Math.max(run.ink.width, run.advance) * drawScale) + padX
       const cardH = Math.max(run.ink.height * drawScale + padY, node.size * .78 * drawScale)
-      f.p.card(px + run.ink.x * drawScale, py + run.ink.y * drawScale, cardW, cardH, f.backing, {
+      const ox = run.ink.x * drawScale, oy = run.ink.y * drawScale
+      f.p.card(px + ox * Math.cos(angle) - oy * Math.sin(angle),
+        py + ox * Math.sin(angle) + oy * Math.cos(angle), cardW, cardH, f.backing, {
         z: depth,
+        angle,
         clip,
         opacity: wordOpacity,
-        radius: node.size * .06 * drawScale,
+        radius: node.size * .018 * drawScale,
         accent: f.active,
-        sheen: .08,
-        border: .85,
+        sheen: .04 * f.accentIntensity,
+        border: .82 * clamp(f.accentIntensity, .2, 1.5),
+        glow: f.accentIntensity > 1 ? (f.accentIntensity - 1) * .35 : 0,
+        blur: blurVec,
       })
     }
 
@@ -359,9 +387,11 @@ export function ship(f: Frame) {
 
     f.p.glyph(run, px, py, inkColor, {
       z: depth,
+      angle,
       scale: drawScale,
       clip,
       opacity: wordOpacity,
+      blur: blurVec,
     })
   }
 }

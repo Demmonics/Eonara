@@ -1,11 +1,15 @@
-import type { MediaSession, Settings } from './model';
+import type { LiveCaptionStatus, MediaSession, Settings } from './model';
 import { defaults, isTauri } from './model';
+import { GENERATED_CAPTION_BADGE } from './lyrics';
 import { demoDuration, demoName } from './demo';
 import { formatTransportTime, projectTransport } from './transport';
 import { decodeGradientPreset } from './color/gradientState';
 import { readableInk } from './color/materials';
 import { normalizeHex } from './color/oklab';
 import { demoStylePalette } from './color/palette';
+import { astronomicalFormations } from './motion/astronomy';
+import { mapWorlds } from './motion/mapWorlds';
+import { notificationVariants, paymentVariants } from './motion/sceneVariants';
 
 const paths: Record<string, string> = {
   size: '<path d="M4 19 9 5l5 14M6 14h6m3 5 3-8 3 8m-5-2h4"/>',
@@ -29,7 +33,7 @@ const paths: Record<string, string> = {
 };
 const icon = (name: string) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${paths[name] ?? ''}</svg>`;
 const mark = '<svg class="brand-mark" width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true"><g transform="rotate(-27 15.5 16.5)"><path d="M4.5 16.5 A11 3.6 0 0 1 26.5 16.5" stroke="currentColor" stroke-opacity=".46" stroke-width="1.6" stroke-linecap="round"/></g><circle cx="15" cy="17" r="5.6" stroke="currentColor" stroke-width="2.1"/><path d="M9.6 22.5 21.8 10.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><g transform="rotate(-27 15.5 16.5)"><path d="M26.5 16.5 A11 3.6 0 0 1 4.5 16.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></g><path d="M23.2 5.2C23.6 8 24.4 8.8 27.2 9.2 24.4 9.6 23.6 10.4 23.2 13.2 22.8 10.4 22 9.6 19.2 9.2 22 8.8 22.8 8 23.2 5.2Z" fill="currentColor"/></svg>';
-const escapeHtml = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+const escapeHtml = (s: unknown) => String(s ?? '').replace(/[&<>\"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const el = <T extends HTMLElement = HTMLElement>(root: ParentNode, selector: string) => root.querySelector<T>(selector)!;
 const ftime = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 export interface StyleInfo { id: string; name: string; category: string; description: string }
@@ -38,6 +42,7 @@ export interface UiData {
   settings: Settings; style: string; demo: boolean; rehearsal: boolean; paused: boolean; sound: boolean;
   sessions: MediaSession[]; media?: MediaSession; quality?: string; message?: string;
   loading: boolean; error?: string; offset: number; provider?: string; wordsAvailable?: boolean;
+  captionStatus?: LiveCaptionStatus;
   palette: string[]; monitors: MonitorInfo[];
 }
 export interface UiActions {
@@ -46,11 +51,23 @@ export interface UiActions {
   seek(value: number): void;
   importFile(file: File, target: 'font' | 'lyrics'): void;
 }
+import { illustrationModes } from './illustrations/registry';
+const illustrationOptions = [...illustrationModes.map(([id, label]) => [id, label]),
+  ['monochrome', 'Monochrome ink (legacy)']];
+const illustrationPlacements = [['auto','Automatic composition'],['left','Left'],['right','Right'],['both','Both sides']];
 const modeOptions = [
   ['atmospheric', 'Atmospheric'], ['liquid-glass', 'Liquid Glass'], ['artwork', 'Blurred album artwork'],
   ['mesh', 'Mesh gradient'], ['zen', 'Zen harmonic gradient'], ['minimal', 'Minimal'], ['manual', 'Manual'],
 ];
-const qualityNames: Record<string, string> = { word: 'Word-level synchronized', line: 'Line-level synchronized', estimated: 'Estimated word timing', plain: 'Unsynchronized lyrics', instrumental: 'Instrumental', unavailable: 'Lyrics unavailable' };
+const qualityNames: Record<string, string> = {
+  word: 'Word-level synchronized',
+  line: 'Line-level synchronized',
+  estimated: 'Estimated word timing',
+  'generated-asr': 'Generated captions (Local AI)',
+  plain: 'Unsynchronized lyrics',
+  instrumental: 'Instrumental',
+  unavailable: 'Lyrics unavailable',
+};
 const button = (label: string, action: string, glyph: string, css = 'icon-button') =>
   `<button type="button" class="${css}" data-action="${action}" title="${label}" aria-label="${label}">${icon(glyph)}</button>`;
 const panelBtn = (label: string, action: string, glyph: string) =>
@@ -94,11 +111,13 @@ export class WorkspaceUi {
             <nav class="players glass" aria-label="Media sessions">
               ${this.playerButton('Spotify', 'spotify')}${this.playerButton('Apple Music', 'music')}${this.playerButton('Other players', 'players')}
               <span class="cluster-divider" aria-hidden="true"></span>
-              ${button('Refresh media sessions','refresh','refresh','icon-button compact-icon')}
+               ${button('Refresh media sessions','refresh','refresh','icon-button compact-icon')}
+              <button type="button" class="icon-button compact-icon" data-action="immersive" title="Immersive fullscreen · F11" aria-label="Enter fullscreen">⛶</button>
             </nav>
           </div>
         </header>
         <div class="status-banner" role="status" hidden></div>
+        <div class="generated-caption-pill" role="status" hidden>${GENERATED_CAPTION_BADGE}</div>
         ${button('Previous style','previous','previous','icon-button arrow previous')}${button('Next style','next','next','icon-button arrow next')}
         <p class="live-empty" aria-live="polite" hidden></p><article class="plain-view" aria-label="Unsynchronized lyrics" hidden></article>
         <div class="hero-footer">
@@ -409,7 +428,8 @@ export class WorkspaceUi {
     if ((target.type === 'range' || target.type === 'color') && event.type !== 'input') return;
     if (target.type !== 'range' && target.type !== 'color' && event.type !== 'change') return;
     const value = target instanceof HTMLInputElement && target.type === 'checkbox' ? target.checked :
-      target instanceof HTMLInputElement && target.type === 'range' ? target.valueAsNumber : target.value;
+      target instanceof HTMLInputElement && target.type === 'range' ? target.valueAsNumber :
+      target instanceof HTMLSelectElement && target.dataset.numeric ? Number(target.value) : target.value;
     if (target.type === 'range') {
       const output = target.previousElementSibling?.querySelector('output');
       if (output) output.textContent = `${value}${target.dataset.unit ?? ''}`;
@@ -449,7 +469,22 @@ export class WorkspaceUi {
       case 'font': {
         const candidates = [...fonts, ...this.#fontFamilies.filter(name => !fonts.some(([family]) => family === name)).map(name => [name,name])];
         if (!candidates.some(([family]) => family === s.font)) candidates.push([s.font, s.font]);
+        const visualCandidates: string[][] = [['', 'Match global typeface'], ...candidates];
+        if (s.visualFont && !visualCandidates.some(([family]) => family === s.visualFont)) visualCandidates.push([s.visualFont, s.visualFont]);
+        const visualWeightOpts = [
+          ['0', 'Match global weight'],
+          ['300', '300 · Light'],
+          ['400', '400 · Regular'],
+          ['500', '500 · Medium'],
+          ['600', '600 · Semibold'],
+          ['700', '700 · Bold'],
+          ['800', '800 · ExtraBold'],
+        ];
         content = `${select('Typeface','font',s,candidates)}${range('Weight','weight',s,200,900,50,'')}
+          <details><summary>Illustrated style override</summary>
+            ${select('Illustrated typeface','visualFont',s,visualCandidates)}
+            <div class="setting-row"><label for="setting-visualWeight">Illustrated weight</label><select id="setting-visualWeight" data-setting="visualWeight" data-numeric="1">${visualWeightOpts.map(([val, name]) => `<option value="${val}" ${String(s.visualWeight || 0) === val ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select></div>
+          </details>
           <div class="panel-buttons"><button class="pill" data-action="system-fonts">Installed fonts</button><button class="pill" data-action="import-font">Import TTF / OTF</button></div>`;
         break;
       }
@@ -457,6 +492,7 @@ export class WorkspaceUi {
         const desktop = isTauri();
         content = `${!desktop ? '<p>Desktop windows are available in the Windows build.</p>' : ''}
           ${toggle('Show desktop lyrics','overlay',s,!desktop)}${select('Display','monitor',s,[['','Primary display'], ...this.data.monitors.map(m => [m.id,m.name])],!desktop)}
+          ${select('Fullscreen playback display','immersiveMonitor',s,[['','Current display'],...this.data.monitors.map(m => [m.id,m.name])],!desktop)}
           ${select('Position','placement',s,[['center','Center'],['top','Top'],['bottom','Bottom'],['left','Left'],['right','Right']],!desktop)}
           ${range('Overlay size','overlaySize',s,30,100,5)}${toggle('Fullscreen canvas','fullscreen',s,!desktop)}${toggle('Desktop only','desktopOnly',s,!desktop)}
           ${toggle('Click-through','clickThrough',s,!desktop)}${toggle('Hide when paused','hidePaused',s,!desktop)}
@@ -469,10 +505,17 @@ export class WorkspaceUi {
           ${s.mode === 'zen' ? this.#renderZenEditor(s) : ''}
           <div class="swatches" aria-label="Current palette">${this.data.palette.map(x => `<i style="background:${escapeHtml(x)}" title="${escapeHtml(x)}"></i>`).join('')}</div>
           <div class="panel-buttons"><button class="pill" data-action="lock-palette">${s.paletteLocked ? 'Unlock palette' : 'Lock palette'}</button><button class="pill" data-action="save-palette">Save preset</button><button class="pill" data-action="load-palette">Load preset</button><button class="pill" data-action="reset-palette">Restore automatic</button></div>
+          <details><summary>Scene variants</summary>
+            ${select('Pulse','notificationVariant',s,notificationVariants.map(v => [v.id,v.name]))}
+            ${select('Ledger','paymentVariant',s,paymentVariants.map(v => [v.id,v.name]))}
+          </details>
           <details><summary>Colours &amp; advanced</summary><div class="advanced-fields">
+             ${toggle('Developer Mode · Motion Inspector','developerMode',s)}
+             <p class="muted">Optional per-animation tuning and independent preview. Does not control the media player.</p>
             ${color('Primary','primary',s)}${color('Secondary','secondary',s)}${color('Accent','accent',s)}
             ${color('Lyric text','textColor',s)}${color('Active word','activeColor',s)}${color('Secondary lyric','inactiveColor',s,'#a6a6b8')}
-            ${range('Saturation','saturation',s,0,150)}${range('Brightness','brightness',s,50,140)}
+            ${range('Saturation','saturation',s,0,150)}${range('Vibrance','vibrance',s,0,150)}
+            ${range('Highlight shoulder','highlightShoulder',s,0,150)}${range('Brightness','brightness',s,50,140)}
             ${range('Background darkness','darkness',s,0,100)}${range('Glass opacity','glass',s,15,100)}
             ${range('Vignette','vignette',s,0,100)}
             ${range('Glass tint','tint',s,0,100)}${range('Background motion','backgroundMotion',s,0,100)}
@@ -480,6 +523,24 @@ export class WorkspaceUi {
             ${range('Palette transition','transition',s,0,2000,50,' ms')}${range('Lyric contrast','contrast',s,0,100)}
             ${range('Animation intensity','intensity',s,0,180)}${range('Motion speed','motionSpeed',s,50,170)}
             ${range('Motion blur','motionBlur',s,0,100)}${range('Overlay backdrop','backdrop',s,0,100)}
+            ${select('Astralis mode','constellationMode',s,[['automatic','Automatic'],['astronomical','Astronomical'],['procedural','Procedural']])}
+            ${select('Star formation','constellation',s,[['auto','Automatic / seeded'],...astronomicalFormations.map(g => [g.id,g.name] as [string,string])])}
+            ${select('Branch family','branchFamily',s,[['automatic','Automatic'],['willow','Willow'],['coral','Coral'],['roots','Roots']])}
+            ${toggle('Silk weaver','webSpider',s)}
+            ${select('Map world','mapWorld',s,[['automatic','Automatic'],...mapWorlds.map(w => [w.id,`${w.name} · ${w.geography}`] as [string,string])])}
+            ${range('World variation','mapVariation',s,0,99,1)}
+            ${toggle('Lock world across recordings','mapWorldLocked',s)}${toggle('Suggest worlds from local lyric context','mapSemantic',s)}
+            <p class="muted">Star coordinates: HYG / David Nash, <a href="/licenses/HYG-NOTICE.txt" target="_blank" rel="noopener">CC BY-SA 4.0</a>. Original line graphs.</p>
+            ${range('Optical curvature','opticalCurvature',s,0,150)}
+            ${range('Motion impact','motionImpact',s,0,150)}${range('Accent intensity','accentIntensity',s,0,150)}
+            ${select('Foreground illustrations','illustrationMode',s,illustrationOptions)}
+            ${range('Illustration density','illustrationDensity',s,0,150)}
+            ${range('Illustration size','illustrationSize',s,50,150,5)}
+            ${range('Illustration opacity','illustrationOpacity',s,0,100,5)}
+            ${select('Illustration placement','illustrationPlacement',s,illustrationPlacements)}
+            ${select('Ambient illustrations','ambientIllustrationMode',s,illustrationOptions)}
+            ${toggle('Ambient silhouettes','ambientSilhouettes',s)}
+            ${range('Silhouette opacity','silhouetteOpacity',s,0,200,5)}${range('Silhouette size','silhouetteSize',s,50,175,5)}
           </div></details>`;
         break;
       default: {
@@ -490,6 +551,13 @@ export class WorkspaceUi {
         const selected = media && media.id === this.data.media?.id;
         const quality = selected ? qualityNames[this.data.quality ?? ''] : undefined;
         const row = (label: string, ok: boolean, detail: string) => `<li><i class="status-dot ${ok ? 'active' : 'pending'}"></i><span>${label}</span><span>${escapeHtml(detail)}</span></li>`;
+        const captionHelp = !s.liveCaptions
+          ? ''
+          : !isTauri()
+            ? ' Desktop audio capture requires the Windows host app.'
+            : this.data.captionStatus
+              ? ` ${this.data.captionStatus.message}`
+              : '';
         title = player || 'Media session';
         content = `<div class="track-diagnostic"><strong>${escapeHtml(media?.title || (media ? 'Unnamed session' : 'No matching session'))}</strong><br><span>${escapeHtml(media?.artist || (media?.playing ? 'Artist not available' : ''))}</span></div>
           ${this.data.error ? `<p role="status">${escapeHtml(this.data.error)}</p>` : ''}
@@ -497,7 +565,7 @@ export class WorkspaceUi {
           <ul class="checklist">${row('Session detected',!!media,media ? (media.playing ? 'Playing' : 'Not playing') : 'Waiting')}
           ${row('Playback metadata',!!media?.title,'Windows media controls')}${row('Song identified',!!media?.title,media?.title || 'Pending')}
           ${row('Artist identified',!!media?.artist,media?.artist || 'Pending')}${row('Position available',!!media?.timelineValid,media?.timelineValid ? 'Tracking' : 'Unavailable')}
-          ${row('Lyrics found',!!quality && this.data.quality !== 'unavailable',selected && this.data.loading ? 'Looking up' : this.data.provider || '—')}
+          ${row('Lyrics found',!!quality && this.data.quality !== 'unavailable',selected && this.data.loading ? 'Looking up' : this.data.quality === 'generated-asr' ? 'Local Audio AI (Fallback)' : this.data.provider || '—')}
           ${row('Timing quality',!!quality && !['unavailable','plain'].includes(this.data.quality ?? ''),quality || '—')}</ul>
           ${selected && this.data.message ? `<p>${escapeHtml(this.data.message)}</p>` : ''}
           <div class="setting-row"><span>Lyrics timing</span><button class="flat" data-action="reset-offset">Reset</button></div>
@@ -506,8 +574,11 @@ export class WorkspaceUi {
           <output>${this.data.offset ? `${Math.abs(this.data.offset)} ms ${this.data.offset > 0 ? 'early' : 'late'}` : '0 ms'}</output>
           <button class="flat" data-action="offset" data-value="-100" title="100 ms later">+</button>
           <button class="flat" data-action="offset" data-value="-1000" title="One second later">1 s late</button></div>
-          ${toggle('Remember timing for this recording','rememberOffset',s)}${toggle('Estimate words from line timings','estimated',s)}
+          ${toggle('Remember timing for this recording','rememberOffset',s)}${toggle('Animate estimated words from synchronized lines','estimated',s)}
+          <p class="help">Estimated words are approximate, not provider word sync. Off keeps line-entry choreography. Plain lyrics remain unsynchronized.</p>
           ${toggle('Look up lyrics with LRCLIB','autoLookup',s)}
+          ${toggle('Experimental · Local AI audio fallback (opt-in)','liveCaptions',s)}
+          <p class="help">Activates only when authentic lyrics are unavailable. Never cached as authentic lyrics. Blocked on DRM-protected streams.${escapeHtml(captionHelp)}</p>
           <div class="panel-buttons"><button class="pill" data-action="retry-lyrics">Retry lookup</button><button class="pill" data-action="import-lyrics">Import lyrics</button><button class="pill" data-action="copy-diagnostics">Copy status</button></div>
           <div class="diag-footer"><p>Eonara ${version} · The Art of Sound</p><button type="button" class="flat" data-action="about">About Eonara</button></div>`;
       }
@@ -583,6 +654,11 @@ export class WorkspaceUi {
     if (view.textContent !== plain) view.textContent = plain;
     empty.hidden = !message || !!plain;
     view.hidden = !plain;
+  }
+  displayCaptionBadge(active: boolean) {
+    const badge = el(this.host, '.generated-caption-pill');
+    if (badge.textContent !== GENERATED_CAPTION_BADGE) badge.textContent = GENERATED_CAPTION_BADGE;
+    if (badge.hidden !== !active) badge.hidden = !active;
   }
   tick(transport: ReturnType<typeof projectTransport>, live: boolean) {
     const control = el<HTMLInputElement>(this.host,'[data-scrub]');

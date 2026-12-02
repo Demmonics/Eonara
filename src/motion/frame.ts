@@ -1,8 +1,23 @@
 import type { ColorRepresentation } from 'three'
+import { artCandidates, artForConcept, isFullColorArt, type ArtAsset } from '../illustrations/registry'
+import { artFailed, artPainter, requestArt } from '../illustrations/runtime'
+import { illustrationPositions } from '../illustrations/placement'
+import {
+  ellipse,
+  lookupIcon,
+  lookupIconSpec,
+  resolveLineIconSpecs,
+  shouldColorConcept,
+  type Icon,
+  type IconSpec,
+} from './icons'
 import { Painter, type GlyphPaint, type Paint, type Point } from './painter'
 import { TextAtlas, face, mono, systemUiFont, type Face, type Row, type Run } from './text'
-import { activeToken, clamp, mix, settle, tokenIndex, type Cue, type Token } from './timeline'
+import { activeToken, clamp, settle, smooth, tokenIndex, type Cue, type Token } from './timeline'
 import { normalizeStyleId, sceneTypography, type MotionOptions, type SceneTypography, type StyleId } from './types'
+
+export { ellipse, lookupIcon, lookupIconSpec, resolveLineIconSpecs }
+export type { Icon, IconSpec }
 
 export function multiplier(value: number, min: number, max: number) {
   const v = Number.isFinite(value) ? value : 1
@@ -33,6 +48,13 @@ export class Frame {
   readonly quiet: boolean
   readonly overlay: boolean
   readonly low: boolean
+  readonly motionBlur: number
+  readonly curvature: number
+  readonly impact: number
+  readonly accentIntensity: number
+  readonly ambientSilhouettes: boolean
+  readonly silhouetteOpacity: number
+  readonly silhouetteSize: number
 
   constructor(
     readonly p: Painter, readonly atlas: TextAtlas,
@@ -52,14 +74,15 @@ export class Frame {
     this.intensity = multiplier(options.intensity, 0, 2)
     this.speed = multiplier(options.speed, .25, 3)
 
-    // fontWeight is an absolute per-scene override. Legacy `weight` is the global
-    // toolbar dial (600 is its shipped neutral), applied as an offset to each role.
-    // Treating that dial as literal body weight made default chat text 700 and
-    // display words 800, wiping out the scene's intended typography.
     const userWeight = options.fontWeight
-    const dial = Number.isFinite(options.weight) ? options.weight! : 600
+    const isVisualFamily = this.style === 'visual' || this.style === 'fisheye-visual' || this.style === 'ship-visual'
+    const visualWeight = isVisualFamily && typeof options.visualWeight === 'number' && options.visualWeight >= 200
+      ? options.visualWeight
+      : undefined
+    const dial = visualWeight ?? (Number.isFinite(options.weight) ? options.weight! : 600)
     const weightOffset = dial - 600
-    const customFont = options.font?.trim()
+    const visualFontOverride = isVisualFamily ? options.visualFont?.trim() : undefined
+    const customFont = visualFontOverride || options.font?.trim()
     const useUserFont = !!customFont && (
       this.typography.fontRole === 'kinetic'
       || customFont.startsWith('Eonara Imported ') || customFont.startsWith('LyricMotion Imported ')
@@ -74,11 +97,19 @@ export class Frame {
           : customFont || 'Inter Variable'
 
     const explicit = typeof userWeight === 'number' && Number.isFinite(userWeight)
-    this.regular = face(family, clamp(explicit ? userWeight - 80 : this.typography.historyWeight + weightOffset, 300, 900))
-    this.medium = face(family, clamp(explicit ? userWeight : this.typography.normalWeight + weightOffset, 300, 900))
-    this.heavy = face(family, clamp(explicit ? userWeight + 80 : this.typography.displayWeight + weightOffset, 350, 900))
+    const parallaxW = this.style === 'fisheye' ? options.parallaxOverrides?.typographyWeight : undefined
+    const explicitParallax = typeof parallaxW === 'number' && Number.isFinite(parallaxW) && parallaxW >= 200
+    const regWeight = explicit ? userWeight - 80 : explicitParallax ? parallaxW - 55 : this.typography.historyWeight + weightOffset
+    const medWeight = explicit ? userWeight : explicitParallax ? parallaxW : this.typography.normalWeight + weightOffset
+    const hvyWeight = explicit ? userWeight + 80 : explicitParallax ? parallaxW + 60 : this.typography.displayWeight + weightOffset
+    const trackHist = this.style === 'fisheye' ? -0.005 : 0
+    const trackFocal = this.style === 'fisheye' ? -0.015 : 0
+    const trackCard = this.style === 'fisheye' ? -0.008 : 0
+    this.regular = face(family, clamp(regWeight, 300, 900), trackHist)
+    this.medium = face(family, clamp(medWeight, 300, 900), trackFocal)
+    this.heavy = face(family, clamp(hvyWeight, 350, 900), trackCard)
     this.token = activeToken(cue, time)
-    this.ti = tokenIndex(cue, time)
+    this.ti = this.token?.tokenIndex ?? tokenIndex(cue, time)
     this.dpr = clamp(options.pixelRatio ?? 1.5, 1, 2.5)
     this.foreground = options.foreground || '#f5eee5'
     this.active = options.active || '#fff1dc'
@@ -86,6 +117,14 @@ export class Frame {
     this.backing = options.highlightBackground || '#f9bf96'
     this.onBacking = options.highlightForeground || '#221923'
     this.quiet = options.reducedMotion || this.intensity === 0
+    const rawBlur = options.motionBlur ?? .10
+    this.motionBlur = this.quiet || this.low ? 0 : multiplier(rawBlur, 0, 1)
+    this.curvature = options.reducedMotion ? 0 : multiplier(options.opticalCurvature ?? 1, 0, 1.5)
+    this.impact = this.quiet ? 0 : multiplier(options.motionImpact ?? 1, 0, 1.5)
+    this.accentIntensity = multiplier(options.accentIntensity ?? 1, 0, 1.5)
+    this.ambientSilhouettes = options.ambientSilhouettes !== false
+    this.silhouetteOpacity = options.silhouetteOpacity === 0 ? 0 : multiplier(options.silhouetteOpacity ?? 1, 0, 2)
+    this.silhouetteSize = multiplier(options.silhouetteSize ?? 1, .35, 2)
   }
 
   get motion() { return this.quiet ? 0 : this.intensity }
@@ -93,6 +132,11 @@ export class Frame {
   get previous() { return this.cues[this.cue.index - 1] }
   get next() { return this.cues[this.cue.index + 1] }
   get lane() { return this.w * (this.overlay ? .86 : .72) }
+
+  /** Responsive shutter gain mapping 0->0, default 0.10->0.487, max 1.0->1.45. */
+  blurGain() {
+    return this.motionBlur <= 0 ? 0 : (.38 + 1.07 * this.motionBlur) * smooth(this.motionBlur / .04)
+  }
 
   advance(duration: number, start = this.start) {
     return this.quiet ? 1 : clamp((this.time - start) / (duration / this.speed))
@@ -155,61 +199,57 @@ export class Frame {
     this.p.card(x, y, r * 2, r * 2, color, { ...p, radius: r * 2 })
   }
 
-  icon(text: string, x: number, y: number, size: number, color: ColorRepresentation, progress = 1, opacity = 1) {
-    const shape = lookupIcon(text)
-    if (!shape) return false
-    for (const path of shape) {
-      const points = path.map(([a, b]): Point => [x + a * size, y + b * size])
-      this.p.path(points, color, Math.max(1, size * .043), { opacity }, progress)
+  icon(
+    text: string,
+    x: number,
+    y: number,
+    size: number,
+    color: ColorRepresentation,
+    progress = 1,
+    opacity = 1,
+    paint: GlyphPaint = {},
+    context?: { prev?: string; next?: string; spec?: IconSpec; ambient?: boolean; anchor?: readonly [number, number] },
+  ) {
+    const family = ['visual', 'fisheye-visual', 'ship-visual', 'codestyle-visual'].includes(this.style)
+    const spec = context?.spec ?? lookupIconSpec(text, { prev: context?.prev, next: context?.next, legacy: !family })
+    if (!spec) return false
+    const ambient = context?.ambient === true
+    const opacityDial = family && !ambient ? multiplier(this.options.illustrationOpacity ?? 1, 0, 1) : 1
+    const effOpacity = clamp(opacity) * opacityDial * (progress < 1 ? clamp(.35 + .65 * progress) : 1)
+    if (effOpacity <= .005) return true
+    const mode = ambient ? this.options.ambientIllustrationMode ?? 'filled' : this.options.illustrationMode ?? 'duotone'
+    let colored = paint.colored ?? (spec.concept ? shouldColorConcept(spec.concept, mode) : false)
+    const art = family ? artForConcept(spec.id, spec.concept?.lemmas, spec.concept?.emoji) : undefined
+    let asset: ArtAsset | undefined, image: HTMLImageElement | undefined
+    for (const candidate of artCandidates(art, mode === 'procedural' && !spec.hasDedicatedDrawer ? 'outline' : mode)) {
+      if (artFailed(candidate.id)) continue
+      asset = candidate
+      image = requestArt(candidate)
+      break
+    }
+    // Missing optional packs fall through to the next compatible local variant.
+    // A new subject without an original drawing remains text-only while loading,
+    // never an unrelated generic star used merely to inflate illustration counts.
+    if (family && art && !image && !spec.hasDedicatedDrawer) return true
+    if (image) colored = mode !== 'filled' && mode !== 'monochrome' && isFullColorArt(asset!)
+    // Existing icon shader multiplies monochrome RGB by lyric ink. Normalize
+    // imported black SVG strokes to white alpha masks instead of changing that
+    // shared shader (which would alter unrelated procedural/native styles).
+    const specialist = ['chalk', 'chalk_stick', 'wire', 'tightrope', 'cable', 'wire_tightrope_step'].includes(spec.id)
+    const draw = image ? artPainter(image, mode, !colored) : family && (mode === 'procedural' || specialist) ? spec.proceduralPaint : spec.paint
+    const id = image ? `${spec.id}@${asset!.id}:${mode}` : family && mode === 'procedural' ? `${spec.id}#procedural` : spec.id
+    const scale = progress < 1 ? 1 - .14 * (1 - progress) : 1
+    const sized = size * (family && !ambient ? multiplier(this.options.illustrationSize ?? 1, .5, 1.5) : 1)
+    const place = family && !ambient ? this.options.illustrationPlacement ?? 'auto' : 'auto'
+    const anchor = context?.anchor
+    const positions = illustrationPositions(x, y, sized - size, anchor, place, paint.angle)
+    for (const [px, py] of positions) {
+      // Never move text to satisfy a decorative control; drop only off-stage art.
+      if (Math.abs(px) + sized * .5 > this.w * .49) continue
+      this.p.icon(id, draw, px, py, sized * scale, color, { ...paint, colored, opacity: effOpacity })
     }
     return true
   }
-}
-
-type Icon = readonly (readonly Point[])[]
-export function ellipse(rx: number, ry: number, n = 32, x = 0, y = 0, start = 0, end = Math.PI * 2): Point[] {
-  return Array.from({ length: n + 1 }, (_, i) => {
-    const a = mix(start, end, i / n)
-    return [x + rx * Math.cos(a), y + ry * Math.sin(a)] as const
-  })
-}
-const rays = (inner: number, outer: number, count: number): Icon => Array.from({ length: count }, (_, i) => {
-  const a = i / count * Math.PI * 2
-  return [[Math.cos(a) * inner, Math.sin(a) * inner], [Math.cos(a) * outer, Math.sin(a) * outer]] as const
-})
-const wave: Point[] = Array.from({ length: 20 }, (_, i) => [i / 19 - .5, .13 * Math.sin(i / 19 * Math.PI * 3)] as const)
-const dictionaries: readonly (readonly [RegExp, Icon])[] = [
-  [/^(window|windows|fenêtre|fenêtres|ventana|ventanas|窓|खिड़की)$/u, [
-    [[-.43, -.39], [.43, -.39], [.43, .39], [-.43, .39], [-.43, -.39]],
-    [[0, -.39], [0, .39]], [[-.43, .03], [.43, .03]],
-  ]],
-  [/^(light|sun|sunlight|dawn|morning|bright|amber|sol|soleil|太陽|सूरज)$/u, [ellipse(.27, .27, 24), ...rays(.38, .52, 8)]],
-  [/^(star|stars|spark|sparks|glow|lucero|etoile|étoile|星|तारा)$/u, [
-    [[0, .54], [.13, .14], [.5, 0], [.13, -.12], [0, -.54], [-.13, -.12], [-.5, 0], [-.13, .14], [0, .54]],
-  ]],
-  [/^(moon|night|midnight|luna|lune|月|चाँद)$/u, [
-    ellipse(.46, .46, 30, 0, 0, 1.19, 5.25),
-    ellipse(.34, .35, 22, .22, .03, 4.57, 1.73),
-  ]],
-  [/^(river|water|wave|waves|sea|ocean|rain|blue|agua|eau|水|बारिश)$/u, [
-    wave.map(([x, y]) => [x, y + .21]), wave, wave.map(([x, y]) => [x, y - .21]),
-  ]],
-  [/^(wind|air|cloud|sky|breath|smoke|cielo|ciel|空|हवा)$/u, [
-    [[-.46, -.13], [-.35, .08], [-.18, .10], [-.10, .30], [.08, .35], [.25, .27], [.30, .13], [.44, .09], [.50, -.13], [-.46, -.13]],
-    [[-.27, -.31], [.28, -.31]],
-  ]],
-  [/^(road|street|streets|path|turn|home|door|doors|route|camino|道|घर)$/u, [
-    [[-.43, -.40], [-.12, .35], [.32, .35], [.08, -.40]], [[-.22, -.34], [-.09, -.08]], [[-.04, .02], [.05, .25]],
-  ]],
-  [/^(flower|flowers|garden|green|leaf|leaves|bloom|flora|fleur|花|फूल)$/u, [
-    ellipse(.16, .32, 20, 0, .13), ellipse(.32, .16, 20, 0, .13), [[0, -.03], [0, -.49]], [[0, -.32], [.29, -.22]],
-  ]],
-  [/^(heart|love|amor|amour|愛|प्यार)$/u, [
-    [[0, -.43], [-.45, -.01], [-.45, .25], [-.24, .42], [0, .30], [.24, .42], [.45, .25], [.45, -.01], [0, -.43]],
-  ]],
-]
-export function lookupIcon(text: string): Icon | undefined {
-  return dictionaries.find(([pattern]) => pattern.test(text.normalize('NFC').toLocaleLowerCase().replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '')))?.[1]
 }
 
 export function lift(f: Frame, duration: number, distance: number, start?: number) {

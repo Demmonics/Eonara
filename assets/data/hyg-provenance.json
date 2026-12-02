@@ -1,0 +1,19 @@
+{
+  "name": "HYG v4.0 selected star data",
+  "author": "David Nash / Astronexus",
+  "source": "https://raw.githubusercontent.com/astronexus/HYG-Database/c7f7f883fe678cc7680169a50ccd7dcc49b060ce/hyg/CURRENT/hygdata_v40.csv.gz",
+  "revision": "c7f7f883fe678cc7680169a50ccd7dcc49b060ce",
+  "sourceSha256": "8e3ff9e67445e558a759b117910850cff1b1d4d492f45f715c2ee2db3d869bac",
+  "license": "CC-BY-SA-4.0",
+  "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "epoch": "J2000",
+  "fields": [
+    "HIP",
+    "RA degrees",
+    "Dec degrees",
+    "visual magnitude",
+    "catalog name"
+  ],
+  "modifications": "Subset; RA hours converted to degrees; coordinates rounded to six decimal places.",
+  "count": 75
+}

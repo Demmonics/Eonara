@@ -96,7 +96,7 @@ describe('LRCLIB client', () => {
     expect((await lookupLyrics(metadata)).quality).toBe('unavailable')
     const refreshed = lookupLyrics(metadata, { force: true, estimate: true })
     await vi.advanceTimersByTimeAsync(400)
-    expect(await refreshed).toMatchObject({ quality: 'estimated', lines: [{ startMs: 0, endMs: 180_000 }] })
+    expect(await refreshed).toMatchObject({ quality: 'plain', lines: [{ startMs: 0, endMs: 0 }] })
     expect((await lookupLyrics(metadata)).quality).toBe('plain')
     expect(response).toHaveBeenCalledTimes(2)
   })

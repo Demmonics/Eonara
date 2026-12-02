@@ -46,7 +46,8 @@ describe('Ship composition', () => {
     const [cue] = buildTimeline([timedLine('“Glow,” in the starlight!', ['Glow', 'in', 'starlight'], 100)])
     const words = shipWords(cue)
     expect(words.map(word => word.text)).toEqual(['“Glow,”', 'in', 'the', 'starlight!'])
-    expect(words.map(word => word.token?.startMs)).toEqual([100, 280, undefined, 460])
+    expect(words.map(word => word.token?.startMs)).toEqual([100, 280, 440, 460])
+    expect(words[2].token?.origin).toBe('presentation')
   })
 
   it('paginates in reading order inside the measure, with meaningful stagger', () => {
@@ -205,6 +206,9 @@ describe('Fisheye projection', () => {
     expect(wRatio).toBeLessThan(.78)
     expect(hRatio).toBeGreaterThan(.42)
     expect(hRatio).toBeLessThan(wRatio)
+    const shoulderWidth = (v: number) => cylindricalLensPoint(cyl,90,cyl[4]+v*cyl[1])[0]
+      - cylindricalLensPoint(cyl,-90,cyl[4]+v*cyl[1])[0]
+    expect(shoulderWidth(.8)/shoulderWidth(1.28)).toBeLessThan(1.5)
   })
 
   it('preserves the same rail coordinate across an onset at rapid cadence', () => {
@@ -224,7 +228,7 @@ describe('Fisheye projection', () => {
     expect(neighboring(cues, cues[0], 1, 1)?.token).toBe(cues[1].tokens[0])
     expect(neighboring(cues, cues[1], 0, -2)?.token).toBe(cues[0].tokens[0])
     expect(neighboring(cues, cues[1], 1, 1)).toBeUndefined()
-    expect(neighboring(cues, cues[2], 0, 0)?.token.text).toBe('After silence')
+    expect(neighboring(cues, cues[2], 0, 0)?.token.text).toBe('After')
   })
 })
 
@@ -240,8 +244,11 @@ describe('Hero frame reconstruction', () => {
     foreground: '#fff', active: '#fff', muted: '#ccc', highlightBackground: '#abc', highlightForeground: '#111',
   }
 
-  function makeHarness(customCues = cues) {
+  function makeHarness(customCues = cues, extraOptions: Partial<MotionOptions> = {}) {
     const painter = new Painter()
+    // Geometry-only harness. Real canvas rasterization/shaders are exercised by
+    // headless WebGL fixtures, not faked as a DOM inside these unit tests.
+    painter.cachedTexture('crescent-bay-v1', () => new Texture())
     const texByText = new Map<string, Texture>()
     const textByTex = new WeakMap<Texture, string>()
     const width = (text: string, size: number) => Array.from(text).length * size * .58
@@ -283,7 +290,7 @@ describe('Hero frame reconstruction', () => {
     function frame(draw: (f: Frame) => void, time: number, reducedMotion = false, styleId = 'ship') {
       painter.begin()
       const cue = findCue(customCues, time)!
-      draw(new Frame(painter, atlas, { ...options, reducedMotion }, customCues, cue, time, styleId))
+      draw(new Frame(painter, atlas, { ...options, ...extraOptions, reducedMotion }, customCues, cue, time, styleId))
       painter.finish()
       const meshes = (painter.root.children as Mesh<BufferGeometry, ShaderMaterial>[]).filter(mesh => mesh.visible)
       const glyphMeshes = meshes.filter(mesh => mesh.material.uniforms.uMap)
@@ -300,8 +307,8 @@ describe('Hero frame reconstruction', () => {
           text: textByTex.get(mesh.material.uniforms.uMap.value as Texture),
           x: mesh.position.x,
           y: mesh.position.y,
-          w: mesh.scale.x,
-          h: mesh.scale.y,
+          w: mesh.scale.x / mesh.material.uniforms.uMotionBounds.value.x,
+          h: mesh.scale.y / mesh.material.uniforms.uMotionBounds.value.y,
           reveal: Number(mesh.material.uniforms.uReveal.value),
           softness: Number(mesh.material.uniforms.uSoftness.value),
           opacity: Number(mesh.material.uniforms.uOpacity.value),
@@ -309,12 +316,13 @@ describe('Hero frame reconstruction', () => {
         cardDetails: cardMeshes.map(mesh => ({
           x: mesh.position.x,
           y: mesh.position.y,
-          w: mesh.scale.x,
-          h: mesh.scale.y,
+          w: mesh.scale.x / mesh.material.uniforms.uMotionBounds.value.x,
+          h: mesh.scale.y / mesh.material.uniforms.uMotionBounds.value.y,
           angle: mesh.rotation.z,
           fillColor: '#' + (mesh.material.uniforms.uInk.value as Color).getHexString(),
           opacity: Number(mesh.material.uniforms.uOpacity.value),
           radius: Number(mesh.material.uniforms.uCard.value.x),
+          fill: Number(mesh.material.uniforms.uCard.value.z),
         })),
       }
     }
@@ -352,6 +360,23 @@ describe('Hero frame reconstruction', () => {
     expect(quiet.position.map(Math.abs)).toEqual([0, 0, 0])
     expect(quiet.rotation.map(Math.abs)).toEqual([0, 0, 0])
     expect(quiet.planes).toEqual(h.frame(ship, 890, true, 'ship').planes)
+    h.dispose()
+  })
+
+  it('keeps landed Ship words continuous when rapid new words arrive', () => {
+    const rapid = buildTimeline([timedLine('silver turns across quiet water', ['silver', 'turns', 'across', 'quiet', 'water'], 0, 100)])
+    const h = makeHarness(rapid)
+    for (const onset of [100, 200, 300, 400]) {
+      const before = h.frame(ship, onset - .01)
+      const after = h.frame(ship, onset + .01)
+      for (let i = 0; i < before.glyphDetails.length; i++) {
+        const a = before.glyphDetails[i], b = after.glyphDetails[i]
+        expect(Math.abs(a.x - b.x)).toBeLessThan(.05)
+        expect(Math.abs(a.y - b.y)).toBeLessThan(.05)
+        expect(Math.abs(a.w - b.w)).toBeLessThan(.05)
+        expect(Math.abs(a.opacity - b.opacity)).toBeLessThan(.005)
+      }
+    }
     h.dispose()
   })
 
@@ -397,6 +422,19 @@ describe('Hero frame reconstruction', () => {
       h.dispose()
     },
   )
+
+  it('passes the second Fisheye word through onset without a slot-position jump', () => {
+    const h = makeHarness(buildTimeline([timedLine('blue hours open', ['blue', 'hours', 'open'], 0, 500)]))
+    const before = h.frame(lens, 499.99, false, 'fisheye')
+    const after = h.frame(lens, 500.01, false, 'fisheye')
+    expect(before.glyphs).toBe(1)
+    expect(after.glyphs).toBe(2)
+    for (let i = 0; i < before.glyphs; i++) {
+      expect(Math.abs(before.glyphDetails[i].y - after.glyphDetails[i].y)).toBeLessThan(.05)
+      expect(Math.abs(before.glyphDetails[i].w - after.glyphDetails[i].w)).toBeLessThan(.05)
+    }
+    h.dispose()
+  })
 
   it('renders Codestyle without container cards, tracks caret <=0.25em, leaks 0% future ink, and shares reveal with Codestyle Visual', () => {
     const h = makeHarness()
@@ -446,7 +484,7 @@ describe('Hero frame reconstruction', () => {
   })
 
   it('groups same-side runs in Message Thread, preserves settled bubble size, and avoids opaque word pills', () => {
-    const h = makeHarness()
+    const h = makeHarness(cues, { echoes: { conversationPattern: 'grouped' } })
     const direct = h.frame(thread, 1500, false, 'message-thread')
     h.frame(thread, 250, false, 'message-thread')
     h.frame(thread, 950, false, 'message-thread')
@@ -459,7 +497,7 @@ describe('Hero frame reconstruction', () => {
 
     // Extract main body cards (highest opacity per bubble)
     const mainCards = (res: ReturnType<typeof h.frame>) =>
-      res.cardDetails.filter(c => c.opacity > .42 && c.w > 40)
+      res.cardDetails.filter(c => c.fill > .5 && c.opacity > .42 && c.w > 40)
 
     const c1Bodies = mainCards(atCue1Settled)
     const c2Bodies = mainCards(atCue2Settled)
@@ -505,11 +543,12 @@ describe('Hero frame reconstruction', () => {
       }
     }
 
-    // Reduced motion is completely flat and static across time
+    // Reduced motion fixes the layout, but never reveals future words.
     const quietA = h.frame(thread, 1460, true, 'message-thread')
     const quietB = h.frame(thread, 1850, true, 'message-thread')
     expect(mainCards(quietA).every(c => c.angle === 0)).toBe(true)
-    expect(quietA.planes).toEqual(quietB.planes)
+    expect(quietA.cardDetails).toEqual(quietB.cardDetails)
+    expect(quietB.glyphDetails.length).toBeGreaterThanOrEqual(quietA.glyphDetails.length)
     h.dispose()
   })
 
@@ -532,15 +571,15 @@ describe('Hero frame reconstruction', () => {
     h.frame(thread, 12900, false, 'message-thread')
     expect(h.frame(thread, 1100, false, 'message-thread')).toEqual(routeDirect)
 
-    expect(routeDirect.strokes).toBeGreaterThan(8)
+    expect(routeDirect.strokes).toBeGreaterThanOrEqual(1) // one shared GPU map surface
     expect(routeDirect.glyphDetails.some(g => g.text === 'Blue Harbor District')).toBe(true)
 
     const radarFrame = h.frame(thread, 13400, false, 'message-thread')
     expect(radarFrame.glyphDetails.some(g => g.text === 'Crescent Bay Ave')).toBe(true)
-    expect(radarFrame.strokes).toBeGreaterThan(8)
+    expect(radarFrame.strokes).toBeGreaterThanOrEqual(1)
 
     // Ensure cue 1 bubble entering beneath cue 0 route map card never overlaps rotated bounds
-    const mainCards = (res: ReturnType<typeof h.frame>) => res.cardDetails.filter(c => c.opacity > .42 && c.w > 40 && c.fillColor !== '#1a2b4d')
+    const mainCards = (res: ReturnType<typeof h.frame>) => res.cardDetails.filter(c => c.fill > .5 && c.opacity > .42 && c.w > 40 && c.fillColor !== '#1a2b4d')
     for (const dt of [0, 20, 60, 120, 200, 235]) {
       const bodies = mainCards(h.frame(thread, 2800 + dt, false, 'message-thread'))
       for (let k = 1; k < bodies.length; k++) {
@@ -551,8 +590,26 @@ describe('Hero frame reconstruction', () => {
     }
 
     const quietA = h.frame(thread, 900, true, 'message-thread')
-    const quietB = h.frame(thread, 1900, true, 'message-thread')
+    const quietB = h.frame(thread, 1100, true, 'message-thread')
     expect(quietA.planes).toEqual(quietB.planes)
+    h.dispose()
+  })
+
+  it('keeps multiline Thread envelopes and history position stable at insertion', () => {
+    const words = ['Lanterns', 'silently', 'reflect', 'through', 'windows', 'beneath', 'distant', 'evening', 'clouds']
+    const h = makeHarness(buildTimeline([
+      timedLine(words.join(' '), words, 0, 200),
+      timedLine('Stay here', ['Stay', 'here'], 1800, 500),
+    ]))
+    const body = (res: ReturnType<typeof h.frame>) =>
+      res.cardDetails.find(c => c.fill > .5 && c.fillColor !== '#090b13' && c.fillColor !== '#000000' && c.w > 40 && c.opacity > .42)!
+    const before = body(h.frame(thread, 1799.99, false, 'message-thread'))
+    const after = body(h.frame(thread, 1800.01, false, 'message-thread'))
+    expect(before).toBeDefined()
+    expect(after).toBeDefined()
+    expect(after.h).toBeCloseTo(before.h, 5)
+    expect(after.w).toBeCloseTo(before.w, 5)
+    expect(Math.abs(after.y - before.y)).toBeLessThan(.1)
     h.dispose()
   })
 

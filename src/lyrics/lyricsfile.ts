@@ -49,8 +49,9 @@ export function parseLyricsfile(source: string, durationMs?: number): LyricsResu
       if (!line || !record(item)) continue
       if (Array.isArray(item.words)) {
         const words = item.words.map(cue)
-        // A malformed word list must not be presented as word-synchronized.
-        if (words.every((word): word is RawCue => !!word)) line.words = words
+        // Keep valid source spans when another word is missing timing. The
+        // normalizer validates order/bounds/alignment without losing neighbours.
+        line.words = words.filter((word): word is RawCue => !!word)
       }
       cues.push(line)
     }

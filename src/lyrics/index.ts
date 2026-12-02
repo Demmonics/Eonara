@@ -5,7 +5,19 @@ import { unavailable, type LyricsResult, type Track } from './types'
 
 export { clearLyricsCache } from './cache'
 export { parseLyrics } from './parse'
-export { estimateLyrics } from './timing'
+export { estimateLyrics, timingCoverage } from './timing'
+export {
+  acceptGeneratedSegment,
+  buildLiveCaptionDocument,
+  detectDigitalSilenceWindow,
+  shouldActivateLiveCaptions,
+  DRM_SILENCE_DBFS_THRESHOLD,
+  DRM_SILENCE_MESSAGE,
+  DRM_SILENCE_TRIGGER_MS,
+  GENERATED_CAPTION_BADGE,
+  MAX_TRANSIENT_CUES,
+} from './liveCaptions'
+export type { CaptionStatusState, LiveCaptionSegment, LiveCaptionStatus } from './liveCaptions'
 export type { LyricsFormat, LyricsQuality, LyricsResult, LyricLine, LyricWord, Track } from './types'
 
 export interface LookupOptions {
@@ -14,7 +26,7 @@ export interface LookupOptions {
   cache?: boolean
   /** Request fresh lyrics even when the track is cached. A confirmed result updates the cache. */
   force?: boolean
-  /** Explicitly opt in to rough timing for plain lyrics. Estimated cues are never stored. */
+  /** Estimate words within synchronized lines only. Estimated cues are never stored. */
   estimate?: boolean
 }
 

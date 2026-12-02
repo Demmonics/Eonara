@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eonara — Illustration review</title>
+<style>
+  :root{color-scheme:dark;font:14px/1.4 system-ui;color:#eee8e0;background:#121316}
+  *{box-sizing:border-box}body{margin:0}header,footer{padding:18px 24px;max-width:1440px;margin:auto}
+  h1{font:28px Georgia,serif;margin:0 0 5px}p{color:#aaa9af;margin:4px 0}
+  .controls{display:flex;flex-wrap:wrap;gap:12px 18px;margin-top:18px;align-items:end}
+  label{display:grid;gap:5px;font-size:12px;color:#c8c2b9}select,button{font:inherit;color:#eee8e0;background:#24252b;border:1px solid #45454d;border-radius:7px;padding:8px 10px}
+  button{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #e4b589;outline-offset:3px}
+  input[type=range]{width:140px;accent-color:#d5b18e}output{font-variant-numeric:tabular-nums}
+  .transport{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:15px}.transport input{flex:1;min-width:200px}
+  iframe{display:block;width:min(100%,1440px);height:min(69vw,820px);min-height:370px;margin:auto;border:0;background:#151316}
+  footer{font-size:12px;color:#a8a7ae}#status{font-variant-numeric:tabular-nums}
+  @media(max-width:700px){header,footer{padding:14px}.controls{gap:10px}label{flex:1;min-width:130px}iframe{height:65vh}}
+</style>
+<header>
+  <h1>Illustration review</h1>
+  <p>Original lyric fixtures. Browser rendering only — no player connection or audio.</p>
+  <div class="controls">
+    <label>Animation<select id="style"><option value="visual">Reverie</option><option value="fisheye-visual">Parallax Illustrated</option><option value="ship-visual">Odyssey Illustrated</option><option value="codestyle-visual">Syntax Illustrated</option></select></label>
+    <label>Foreground<select id="foreground"></select></label>
+    <label>Ambient<select id="ambient"></select></label>
+    <label>Placement<select id="placement"><option value="auto">Automatic composition</option><option value="left">Left</option><option value="right">Right</option><option value="both">Both sides</option></select></label>
+    <label>Density <output id="densityValue">100%</output><input id="density" type="range" min="0" max="150" step="5" value="100"></label>
+    <label>Illustration size <output id="sizeValue">100%</output><input id="size" type="range" min="50" max="150" step="5" value="100"></label>
+    <label>Illustration opacity <output id="opacityValue">100%</output><input id="opacity" type="range" min="0" max="100" step="5" value="100"></label>
+    <label>Ambient opacity <output id="ambientOpacityValue">70%</output><input id="ambientOpacity" type="range" min="0" max="200" step="5" value="70"></label>
+    <label>Ambient size <output id="ambientSizeValue">130%</output><input id="ambientSize" type="range" min="50" max="175" step="5" value="130"></label>
+    <label><span>Ambient illustrations</span><input id="ambientVisible" type="checkbox" checked></label>
+    <label><span>Reduced motion</span><input id="reduced" type="checkbox"></label>
+  </div>
+  <div class="transport">
+    <button id="play">Pause</button><button id="normal">1× speed</button><button id="quarter">¼× speed</button>
+    <label for="seek">Media time <output id="time">0.00 s</output></label><input id="seek" type="range" min="0" max="18499" step="10" value="0">
+  </div>
+</header>
+<iframe id="stage" title="Rendered Eonara illustration fixture" src="./?fixture=semantic-stress&amp;style=visual&amp;stageOnly=1&amp;time=0"></iframe>
+<footer>
+  <p>Reverie keeps its minimal movement. Parallax Illustrated shares optical deformation with its illustrations; Odyssey Illustrated shares word-plane perspective and impact. Syntax Illustrated retains its approved typography.</p>
+  <p>Missing pack variants use a compatible local fallback. Specialist chalk and wire motifs retain their original drawings. Asset availability never changes lyric timing.</p>
+  <p id="status" aria-live="polite">Loading local renderer…</p>
+</footer>
+<script>
+  const byId=id=>document.getElementById(id);
+  const modes=[['automatic','Automatic'],['fluent-3d','Fluent 3D-style'],['color-emoji','Color Emoji'],['doodle','Hand-drawn Doodles'],['filled','Filled Silhouettes'],['outline','Outline'],['duotone','Duotone'],['procedural','Original Procedural']];
+  for(const id of ['foreground','ambient']) for(const [value,label] of modes) byId(id).add(new Option(label,value));
+  byId('ambient').value='filled';
+  let api,dirty=true,playing=true,rate=1,media=0,last=performance.now(),lastStats=0;
+  function patch(){return {styleId:byId('style').value,fixtureId:'semantic-stress',stageOnly:true,
+    illustrationMode:byId('foreground').value,ambientIllustrationMode:byId('ambient').value,
+    illustrationPlacement:byId('placement').value,illustrationDensity:+byId('density').value,
+    illustrationSize:+byId('size').value,illustrationOpacity:+byId('opacity').value,
+    ambientSilhouettes:byId('ambientVisible').checked,silhouetteOpacity:+byId('ambientOpacity').value,
+    silhouetteSize:+byId('ambientSize').value,reducedMotion:byId('reduced').checked};}
+  document.querySelectorAll('.controls input,.controls select').forEach(el=>el.addEventListener('input',()=>{
+    dirty=true;
+    const out=byId(el.id+'Value');if(out)out.value=el.value+'%';
+  }));
+  byId('play').onclick=()=>{playing=!playing;byId('play').textContent=playing?'Pause':'Play';};
+  byId('normal').onclick=()=>{rate=1;};
+  byId('quarter').onclick=()=>{rate=.25;};
+  byId('seek').oninput=()=>{media=+byId('seek').value;dirty=true;};
+  byId('stage').onload=async()=>{
+    api=byId('stage').contentWindow.__lyricFixture;
+    if(!api){byId('status').textContent='Renderer unavailable. Start the local Eonara preview server.';return;}
+    await api.waitFonts();dirty=true;
+  };
+  function tick(now){
+    if(playing&&api)media=(media+Math.min(100,now-last)*rate)%18500;
+    last=now;
+    if(api){
+      api.renderAt(media,dirty?patch():undefined);dirty=false;
+      byId('seek').value=media;byId('time').value=(media/1000).toFixed(2)+' s';
+      if(now-lastStats>1000){
+        const cpu=api.illustrationCache(),gpu=api.illustrationGpu();
+        byId('status').textContent=`Local artwork: ${cpu.decoded}/${cpu.maxDecoded} decoded · ${cpu.active} loading · ${gpu.iconTextures}/${gpu.iconTextureLimit} GPU icon textures · ${rate}× playback`;
+        lastStats=now;
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+</script>
+</html>

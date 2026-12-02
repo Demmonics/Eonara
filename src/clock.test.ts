@@ -49,6 +49,11 @@ describe('persisted settings', () => {
     });
 
     const valid = loadSettings();
+    expect(valid.estimated).toBe(true);
+    store.set('lyricmotion.settings.v1', JSON.stringify({estimated:false}));
+    expect(loadSettings().estimated).toBe(false);
+    store.set('lyricmotion.settings.v1', JSON.stringify({estimated:true}));
+    expect(loadSettings().estimated).toBe(true);
     valid.zenBlendMode = 'screen';
     valid.zenPoints = [{ id:'fixture', x:0.25, y:0.75, color:'#abcdef', spread:1.4, intensity:0.8 }];
     saveSettings(valid);

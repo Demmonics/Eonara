@@ -1,5 +1,8 @@
 # Benchmarks
 
+> Historical measurement labels are retained. Current Eonara animation identities
+> map through [STYLE_IDENTITY](STYLE_IDENTITY.md); third-party names do not change.
+
 ## Observed
 
 On Windows, 2026-11-24, a three-second sampler check against the idle standalone Python Win32 receiver (six half-second intervals, no warmup) reported **0.0% time-weighted CPU** relative to one logical core, **19.27 MiB median working set** and **10.10 MiB median private bytes**. It observed only the fixture `python.exe` and reported no inaccessible PIDs. Raw artifact: `%TEMP%\opencode\lyrics-qa-fixture-tools-1\benchmark.json`. This validates collection on the fixture; it is not an app measurement.

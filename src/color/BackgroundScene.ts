@@ -37,6 +37,8 @@ export interface BackgroundSettings {
   readonly darkVeil?: number;
   readonly blur?: number;
   readonly saturation?: number;
+  readonly vibrance?: number;
+  readonly highlightShoulder?: number;
   readonly brightness?: number;
   readonly tint?: number;
   readonly glass?: number;
@@ -48,6 +50,7 @@ export interface BackgroundSettings {
   readonly zenAuto?: boolean;
   readonly zenRotation?: number;
   readonly vignette?: number;
+  readonly demoQuad?: readonly [string, string, string, string];
 }
 
 export const defaultBackgroundSettings = Object.freeze({
@@ -58,6 +61,8 @@ export const defaultBackgroundSettings = Object.freeze({
   darkVeil: 0.36,
   blur: 0.73,
   saturation: 1,
+  vibrance: 1,
+  highlightShoulder: 1,
   brightness: 1,
   tint: 0.76,
   glass: 0.64,
@@ -86,10 +91,14 @@ export class BackgroundScene {
     uSize: { value: new Vector2(1, 1) },
     uTime: { value: 0 }, uIntensity: { value: 0 }, uGrain: { value: 0 }, uVeil: { value: 0 },
     uBlur: { value: 0 }, uMode: { value: 0 }, uLimit: { value: 0.21 }, uDpr: { value: 1 },
-    uSaturation: { value: 1 }, uBrightness: { value: 1 }, uTint: { value: 0.76 },
+    uSaturation: { value: 1 }, uVibrance: { value: 1 }, uHighlightShoulder: { value: 1 },
+    uBrightness: { value: 1 }, uTint: { value: 0.76 },
     uGlass: { value: 0.64 }, uContrast: { value: 0.5 },
     uPrimary: { value: new Color() }, uSecondary: { value: new Color() },
     uAccent: { value: new Color() }, uBackground: { value: new Color() },
+    uHasDemoQuad: { value: 0 },
+    uDemoQ0: { value: new Color() }, uDemoQ1: { value: new Color() },
+    uDemoQ2: { value: new Color() }, uDemoQ3: { value: new Color() },
     uArt: { value: this.placeholder as Texture },
     uArtCover: { value: new Vector2(1, 1) },
     uArtWeight: { value: 0 },
@@ -111,6 +120,7 @@ export class BackgroundScene {
   });
   private readonly panel = new Mesh(this.geometry, this.material);
   private currentPalette?: DynamicPalette;
+  private currentDemoQuadKey = '';
   private currentZenPoints?: BackgroundSettings['zenPoints'];
   private currentZenPalette?: DynamicPalette;
   private requestedUrl?: string;
@@ -149,6 +159,8 @@ export class BackgroundScene {
     u.uVeil.value = control(settings.darkVeil, defaults.darkVeil);
     u.uBlur.value = control(settings.blur, defaults.blur);
     u.uSaturation.value = Number.isFinite(settings.saturation) ? clamp(settings.saturation!, 0, 1.5) : defaults.saturation;
+    u.uVibrance.value = Number.isFinite(settings.vibrance) ? clamp(settings.vibrance!, 0, 1.5) : defaults.vibrance;
+    u.uHighlightShoulder.value = Number.isFinite(settings.highlightShoulder) ? clamp(settings.highlightShoulder!, 0, 1.5) : defaults.highlightShoulder;
     u.uBrightness.value = Number.isFinite(settings.brightness) ? clamp(settings.brightness!, .5, 1.4) : defaults.brightness;
     u.uTint.value = control(settings.tint, defaults.tint);
     u.uGlass.value = control(settings.glass, defaults.glass);
@@ -186,6 +198,20 @@ export class BackgroundScene {
       // Soft luminous ceiling ensuring crisp >=5:1 lyric legibility without crushing atmospheric glow
       u.uLimit.value = 0.21;
     }
+
+    const quad = mode === 'atmospheric' && settings.demoQuad?.length === 4 ? settings.demoQuad : undefined;
+    u.uHasDemoQuad.value = quad ? 1 : 0;
+    if (quad) {
+      const quadKey = quad.join('|');
+      if (quadKey !== this.currentDemoQuadKey) {
+        this.currentDemoQuadKey = quadKey;
+        u.uDemoQ0.value.setStyle(quad[0]);
+        u.uDemoQ1.value.setStyle(quad[1]);
+        u.uDemoQ2.value.setStyle(quad[2]);
+        u.uDemoQ3.value.setStyle(quad[3]);
+      }
+    }
+
     const artwork = isArtMode(mode) ? settings.artworkDataUrl ?? undefined : undefined;
     if (artwork !== this.requestedUrl) this.loadArtwork(artwork);
     if (this.loadedTexture) {

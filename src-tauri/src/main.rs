@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod captions;
 mod diagnostics;
 mod media;
 mod overlay;
 mod settings;
+mod fullscreen;
 
 use tauri::{
     image::Image,
@@ -17,14 +19,17 @@ const RECOVERY_SHORTCUT: &str = "Ctrl+Alt+Shift+L";
 
 fn main() {
     tauri::Builder::default()
+        .manage(captions::Captions::default())
         .manage(media::Media::default())
         .manage(overlay::Overlay::default())
         .manage(settings::Settings::default())
+        .manage(fullscreen::Fullscreen::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
                     if event.state() == ShortcutState::Pressed {
                         overlay::recover(app);
+                        fullscreen::recover(app);
                     }
                 })
                 .build(),
@@ -72,11 +77,13 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
+                    fullscreen::recover(window.app_handle());
                     if window.hide().is_ok() {
                         let _ = window.emit("native_visibility", false);
                         api.prevent_close();
                     }
                 } else if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
+                    if let Some(main) = window.app_handle().get_webview_window("main") { fullscreen::reconcile(&main); }
                     let visible = window.is_visible().unwrap_or(false)
                         && !window.is_minimized().unwrap_or(false);
                     let _ = window.emit("native_visibility", visible);
@@ -88,6 +95,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            captions::get_caption_status,
+            captions::set_live_captions_enabled,
             diagnostics::native_diagnostics,
             diagnostics::native_window_visible,
             media::media_snapshot,
@@ -101,6 +110,7 @@ fn main() {
             overlay::overlay_state,
             settings::get_settings,
             settings::save_settings,
+            fullscreen::main_fullscreen,
         ])
         .build(tauri::generate_context!())
         .expect("could not start Eonara")

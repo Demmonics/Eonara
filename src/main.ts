@@ -4,21 +4,27 @@ import './style.css';
 import { WebGLRenderer } from 'three';
 import { demoDuration, demoLines, DemoTone } from './demo';
 import { allFixtureIds, fixtureSpecs, getFixtureSpec } from './fixture';
+import { demoBackdrop, galleryDemoTime } from './color/demoPresentation';
 import type { FixtureSpec } from './fixture';
 import { defaults, emit, isTauri, listen, loadSettings, native, onSettingsChange, PlaybackClock, saveSettings, trackKey } from './model';
-import type { Artwork, BackgroundMode, CueLine, MediaSession, MediaSnapshot, Settings } from './model';
+import type { Artwork, BackgroundMode, CueLine, IllustrationMode, LiveCaptionSegment, LiveCaptionStatus, MediaSession, MediaSnapshot, Settings } from './model';
 import { readLocal, writeLocal } from './storage';
 import { WorkspaceUi } from './ui';
 import type { MonitorInfo } from './ui';
 import { MotionScene, styles } from './motion';
-import type { LyricLine } from './motion';
-import { lookupLyrics, parseLyrics } from './lyrics';
+import type { EchoesParams, LyricLine } from './motion/types';
+import { buildLiveCaptionDocument, estimateLyrics, GENERATED_CAPTION_BADGE, lookupLyrics, parseLyrics, shouldActivateLiveCaptions, timingCoverage } from './lyrics';
 import type { LyricsResult } from './lyrics';
 import { BackgroundScene, defaultPalette, demoStylePalette, manualPalette, PaletteTransition, paletteFromArtwork } from './color';
 import type { DynamicPalette } from './color';
 import { deriveMaterials, readableInk } from './color/materials';
 import { normalizePoints, parseBlend, parseRotation } from './color/gradientState';
 import { projectTransport } from './transport';
+import { sceneVariantCases } from './motion/sceneVariants';
+import { mapWorlds } from './motion/mapWorlds';
+import { astronomicalFormations } from './motion/astronomy';
+import { ImmersiveController } from './immersive';
+import { artCacheStats, waitForArt } from './illustrations/runtime';
 
 const root = document.getElementById('app')!;
 const searchParams = new URLSearchParams(location.search);
@@ -50,6 +56,9 @@ let loading = false;
 let lyrics: LyricsResult | undefined;
 let localLyrics: LyricsResult | undefined;
 let standaloneImport: LyricsResult | undefined;
+let captionStatus: LiveCaptionStatus | undefined;
+let liveCaptionSegments: LiveCaptionSegment[] = [];
+let liveCaptionDoc: LyricsResult | undefined;
 let abort: AbortController | undefined;
 let artwork: Artwork | null = null;
 let automaticPalette = defaultPalette;
@@ -69,12 +78,34 @@ let fixtureDurationMs: number | undefined;
 let fixtureReducedOverride: boolean | undefined = fixtureMode && searchParams.get('reduced') === '1' ? true : undefined;
 let fixtureOverlayOverride: boolean | undefined;
 let fixtureBgTimeMs: number | undefined;
+let fixtureEchoesOverride: Partial<EchoesParams> | undefined;
+const fixtureEchoesTrace: import('./motion/echoesEvents').EchoesTelemetry[] = [];
 let fixturePalettePinned = false;
+let fixtureSyntaxMotion: Partial<import('./motion/syntaxMotion').SyntaxMotion> | undefined;
+let fixtureSyntaxEntry: Partial<import('./motion/syntaxEntry').SyntaxEntry> | undefined;
+let fixtureSyntaxFreeze: number | undefined;
 let stage!: HTMLElement;
+let overlayCaptionBadge: HTMLElement | undefined;
 let ui: WorkspaceUi | undefined;
+let immersive: ImmersiveController | undefined;
 let renderer: WebGLRenderer | undefined;
 let motion: MotionScene | undefined;
 let background: BackgroundScene | undefined;
+let developer: import('./developer/inspector').DeveloperInspector | undefined;
+let developerRevision=0;
+async function syncDeveloper() {
+  const revision=++developerRevision;
+  if(!settings.developerMode||overlay){
+    developer?.dispose();developer=undefined;invalidate();return;
+  }
+  if(developer)return;
+  try {
+    const {DeveloperInspector}=await import('./developer/inspector');
+    if(revision!==developerRevision||!settings.developerMode||overlay)return;
+    developer=new DeveloperInspector(stage,invalidate,()=>updateSetting('developerMode',false));
+    invalidate();
+  }catch(ex){notify(`Motion Inspector could not open: ${String(ex)}`)}
+}
 let frameRequest = 0;
 let watchdog = 0;
 let mediaLoading = false;
@@ -92,6 +123,53 @@ let currentFont = '';
 let showing = !overlay;
 const ownedFonts = new Set<string>();
 const tone = new DemoTone();
+const estimatedDocuments = new WeakMap<LyricsResult, LyricsResult>();
+function authenticDocument(): LyricsResult | undefined {
+  return lyrics ?? (!session ? standaloneImport : undefined);
+}
+function activeLiveCaptionDoc(): LyricsResult | undefined {
+  const auth = authenticDocument();
+  if (!shouldActivateLiveCaptions({
+    liveCaptionsEnabled: settings.liveCaptions,
+    demo,
+    rehearsal: !demo && !session && !!standaloneImport,
+    playing: !!session?.playing,
+    authenticQuality: auth?.quality,
+  })) return undefined;
+  return liveCaptionDoc;
+}
+function presentationDocument(): LyricsResult | undefined {
+  const raw = activeLiveCaptionDoc() ?? authenticDocument();
+  if (!raw || !settings.estimated) return raw;
+  let prepared = estimatedDocuments.get(raw);
+  if (!prepared) { prepared = estimateLyrics(raw); estimatedDocuments.set(raw, prepared); }
+  return prepared;
+}
+/** Read-only, content-redacted self diagnostics for local native qualification.
+ * No metadata, lyric text, artwork, paths or listening history.
+ */
+function playbackDiagnostics() {
+  const inspection = motion?.inspect();
+  const units = inspection?.presentationUnits ?? [];
+  return {
+    demo, generation, loading, clockValid: clock.valid,
+    playbackMs: clock.valid ? clock.at() : undefined,
+    sourceQuality: (activeLiveCaptionDoc() ?? lyrics ?? standaloneImport)?.quality,
+    presentedQuality: presentationDocument()?.quality,
+    estimatedEnabled: settings.estimated,
+    liveCaptionsEnabled: settings.liveCaptions,
+    captionState: captionStatus?.state,
+    style: inspection?.styleId, presence: inspection?.presence,
+    cueIndex: inspection?.cueIndex, timingQuality: inspection?.timingQuality,
+    activeWord: !!inspection?.activeTokenText,
+    unitCount: units.length,
+    maxUnitWords: Math.max(0, ...units.map(u => u.text.trim().split(/\s+/u).length)),
+    origins: units.map(u => u.origin), glyphCount: inspection?.glyphs.length ?? 0,
+    surfaceCount: inspection?.surfaces.length ?? 0,
+    coverage: presentationDocument() ? timingCoverage(presentationDocument()!) : undefined,
+  };
+}
+Object.defineProperty(window, '__eonaraPlaybackDiagnostics', { value: playbackDiagnostics, writable: false });
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 
@@ -102,25 +180,39 @@ function activeDemoDuration(): number {
   return fixtureMode ? (fixtureDurationMs ?? fixtureSpec.durationMs) : demoDuration;
 }
 function uiData() {
+  const doc = presentationDocument();
+  const coverage = doc ? timingCoverage(doc) : undefined;
+  const mixedMessage = doc?.quality === 'word' && coverage
+    && (coverage.lineOnlyLines || coverage.partialLines || coverage.estimatedWords)
+    ? `Mixed timing: ${coverage.sourceWordSpans} source word spans, ${coverage.estimatedWords} estimated words, ${coverage.lineOnlyLines} line-only lines, ${coverage.partialLines} partially timed lines.` : undefined;
   return {
     settings, style: preview, demo, rehearsal: !demo && !session && !!standaloneImport, paused, sound: tone.enabled, sessions, media: session,
-    quality: lyrics?.quality ?? standaloneImport?.quality, message: lyrics?.message,
-    provider: lyrics?.source, loading, error, offset,
+    quality: doc?.quality, message: mixedMessage ?? doc?.message,
+    provider: doc?.quality === 'generated-asr' ? doc.source : lyrics?.source, loading, error, offset,
+    captionStatus,
     palette: [palette.background, palette.primary, palette.secondary, palette.accent, palette.surface],
     monitors,
   };
 }
 function updateUi() {
   ui?.update(uiData());
-  const doc = lyrics ?? (!session ? standaloneImport : undefined);
+  const doc = presentationDocument();
+  const captionActive = !demo && doc?.quality === 'generated-asr' && doc.lines.length > 0;
+  ui?.displayCaptionBadge(captionActive);
+  if (overlayCaptionBadge) overlayCaptionBadge.hidden = !captionActive || !showing;
+  const captionFallbackNote = settings.liveCaptions && session?.playing && captionStatus?.enabled && captionStatus.message && captionStatus.state !== 'idle'
+    ? captionStatus.message : '';
   const message = demo ? '' : error && !session ? 'Windows media sessions are unavailable.' :
-    !session && !standaloneImport ? 'Start music in a compatible player.' : loading ? 'Looking up lyrics…' :
+    !session && !standaloneImport ? 'Start music in a compatible player.' :
+    captionActive ? '' :
+    loading ? 'Looking up lyrics…' :
     lyrics?.quality === 'instrumental' ? 'Instrumental track' :
+    captionFallbackNote ? captionFallbackNote :
     lyrics?.quality === 'unavailable' ? lyrics.message || 'Lyrics unavailable for this track.' :
     !doc ? (!settings.autoLookup ? 'Online lookup is off. Import lyrics from player diagnostics.' :
       !session?.artist ? 'Waiting for title and artist from the player.' : 'Lyrics unavailable for this track.') :
     session && !clock.valid ? 'This player has not shared playback position.' : '';
-  const plain = !demo && doc && (doc.quality === 'plain' || session && !clock.valid)
+  const plain = !demo && doc && (doc.quality === 'plain' || (session && !clock.valid && doc.quality !== 'generated-asr'))
     ? doc.lines.map(x => x.text).join('\n') : '';
   ui?.displayEmpty(message, plain);
   if (!demo && (session || !standaloneImport)) ui?.tick(projectTransport(clock.valid ? clock.at() : undefined, session?.durationMs), true);
@@ -144,7 +236,7 @@ function previewStyle(id: string) {
     if (!reduced.matches && !overlay && !fixtureMode) stage.animate([{opacity: .7, transform: 'scale(1.012)'}, {opacity: 1, transform: 'none'}], {duration: 240, easing: 'cubic-bezier(.22,.65,.23,1)'});
   }
 }
-function markGallery() { galleryDirty = true; galleryAt = -Infinity; requestGallery(); invalidate(); }
+function markGallery() { galleryDirty = true; galleryIndex = 0; galleryAt = -Infinity; requestGallery(); invalidate(); }
 function pickPalette(target = settings.paletteLocked && locked ? locked :
   settings.matchArt && settings.mode !== 'manual'
     ? (!overlay && demo && !fixturePalettePinned ? demoStylePalette(preview) : automaticPalette)
@@ -181,9 +273,12 @@ function savePalette(id: string, value: DynamicPalette | undefined) {
   catch { /* optional local store */ }
 }
 locked = savedPalette('locked');
+const loadedFonts = new Set<string>();
 async function ensureFont(family: string) {
-  if (family === currentFont) return;
+  const keyTag = `${family}:${settings.weight}:${settings.visualWeight}`;
+  if (family === currentFont && loadedFonts.has(keyTag)) return;
   currentFont = family;
+  loadedFonts.add(keyTag);
   try {
     if ((family.startsWith('Eonara Imported ') || family.startsWith('LyricMotion Imported ')) && !ownedFonts.has(family)) {
       const data = await readLocal<ArrayBuffer>(`font:${family}`);
@@ -251,17 +346,32 @@ function updateSetting<K extends keyof Settings>(k: K, value: Settings[K]) {
   } else if (k === 'zenBlendMode') value = parseBlend(value) as Settings[K];
   else if (k === 'zenRotation') value = parseRotation(value) as Settings[K];
   settings = { ...settings, [k]: value };
-  if (k === 'font' || k === 'weight') { currentFont = ''; void ensureFont(settings.font); markGallery(); }
+  if(k==='developerMode')void syncDeveloper();
+  if (k === 'font' || k === 'weight' || k === 'visualFont' || k === 'visualWeight') {
+    currentFont = '';
+    void ensureFont(settings.font); if (settings.visualFont) void ensureFont(settings.visualFont);
+    if (settings.visualFont) void ensureFont(settings.visualFont);
+    markGallery();
+  }
   if (k === 'mode' || k === 'matchArt' || ['primary','secondary','accent'].includes(k)) {
     if (['primary','secondary','accent'].includes(k)) settings = { ...settings, matchArt:false, paletteLocked:false };
     else if (k === 'matchArt' && settings.matchArt && settings.mode === 'manual') settings.mode = 'atmospheric';
     pickPalette();
   }
-  if (k === 'autoLookup' || k === 'estimated') void refreshLyrics();
+  if (k === 'autoLookup') void refreshLyrics();
+  if (k === 'liveCaptions') {
+    if (!value) { liveCaptionSegments = []; liveCaptionDoc = undefined; }
+    if (isTauri()) {
+      void native<LiveCaptionStatus>('set_live_captions_enabled', {
+        enabled: Boolean(value),
+        targetSource: session?.source ?? null,
+      }).then(s => { captionStatus = s; updateUi(); invalidate(); }).catch(ex => notify(String(ex)));
+    }
+  }
   if (k === 'sourceId' && isTauri()) void native('media_select',{id:settings.sourceId || null}).then(refresh).catch(ex => notify(String(ex)));
   if (overlayKeys.has(k)) syncOverlay(k === 'overlay');
   saveAndUpdate();
-  if (k === 'matchArt' || k === 'mode' || k === 'zenAuto') ui?.refreshPanel();
+  if (k === 'matchArt' || k === 'mode' || k === 'zenAuto' || k === 'liveCaptions') ui?.refreshPanel();
 }
 function changeOffset(delta: number, absolute = false) {
   if (!key) { notify('Start a song before adjusting timing.'); return; }
@@ -273,6 +383,7 @@ function changeOffset(delta: number, absolute = false) {
 async function action(name: string, value?: string) {
   switch (name) {
     case 'gallery-changed': markGallery(); return;
+    case 'immersive': await immersive?.set(!immersive.active); return;
     case 'preview': if (value) previewStyle(value); break;
     case 'select-tile': if (value) previewStyle(value); settings = {...settings,activeStyle:preview}; saveAndUpdate(); return;
     case 'select': settings = {...settings,activeStyle:preview}; saveAndUpdate(); return;
@@ -309,7 +420,7 @@ async function action(name: string, value?: string) {
     case 'reset-palette':
       locked = undefined; savePalette('locked', undefined);
       settings = {...settings,matchArt:true,paletteLocked:false,mode:'atmospheric',primary:defaults.primary,secondary:defaults.secondary,accent:defaults.accent,
-        activeColor:'',inactiveColor:'',textColor:'',saturation:defaults.saturation,brightness:defaults.brightness,darkness:defaults.darkness,
+        activeColor:'',inactiveColor:'',textColor:'',saturation:defaults.saturation,vibrance:defaults.vibrance,highlightShoulder:defaults.highlightShoulder,brightness:defaults.brightness,darkness:defaults.darkness,
         glass:defaults.glass,tint:defaults.tint,backgroundMotion:defaults.backgroundMotion,grain:defaults.grain,blur:defaults.blur,
          transition:defaults.transition,contrast:defaults.contrast,backdrop:defaults.backdrop, vignette:defaults.vignette};
       pickPalette(); saveAndUpdate(); ui?.refreshPanel(); return;
@@ -318,7 +429,10 @@ async function action(name: string, value?: string) {
       catch { notify('System font listing is not available; choose a curated family or import a font.'); } return;
     case 'copy-diagnostics': {
       const result = { sessions: sessions.length, source: session?.source, metadata: !!session?.title,
-        artist: !!session?.artist, position: !!session?.timelineValid, artwork: !!artwork, lyrics: lyrics?.quality, error: !!error };
+        artist: !!session?.artist, position: !!session?.timelineValid, artwork: !!artwork,
+        lyrics: presentationDocument()?.quality, sourceQuality: lyrics?.quality, estimatedEnabled: settings.estimated,
+        liveCaptionsEnabled: settings.liveCaptions, captionState: captionStatus?.state,
+        timingCoverage: presentationDocument() ? timingCoverage(presentationDocument()!) : undefined, error: !!error };
       await navigator.clipboard.writeText(JSON.stringify(result, null, 2)).then(() => notify('Redacted diagnostics copied.')).catch(() => notify('Could not write to the clipboard.'));
       return;
     }
@@ -348,6 +462,7 @@ async function importFile(file: File, target: 'font'|'lyrics') {
         if (importGeneration !== generation) { notify('Lyrics saved for the previous recording.'); return; }
         localLyrics = result; lyrics = result;
         abort?.abort(); loading = false;
+        if (isTauri()) void emit('lyricmotion-lyrics-changed', { key: importKey }).catch(console.warn);
       } else if (importGeneration === generation) { standaloneImport = result; seek(0); }
       else { notify('The session changed while opening the file. Import again for the new recording.'); return; }
       demo = false; pickPalette(); updateUi(); invalidate();
@@ -369,7 +484,7 @@ async function refreshLyrics(force = false) {
     else if (!settings.autoLookup) lyrics = undefined;
     else if (!current.artist) lyrics = undefined;
     else {
-      const found = await lookupLyrics(current, {signal:controller.signal, estimate:settings.estimated, force});
+      const found = await lookupLyrics(current, {signal:controller.signal, force});
       if (!controller.signal.aborted && token === generation) lyrics = found;
     }
   } catch (ex) {
@@ -412,7 +527,12 @@ function receive(snapshot: MediaSnapshot) {
   if (changed) {
     generation++; key = nextKey;
     abort?.abort(); lyrics = undefined; localLyrics = undefined; loading = false;
+    liveCaptionSegments = []; liveCaptionDoc = undefined;
     offset = settings.rememberOffset ? settings.offsets[key] || 0 : 0;
+    if (isTauri() && settings.liveCaptions && !overlay) {
+      void native<LiveCaptionStatus>('set_live_captions_enabled', { enabled: true, targetSource: next?.source ?? null })
+        .then(s => { captionStatus = s; updateUi(); }).catch(() => {});
+    }
     if (next?.title) {
       void refreshLyrics();
       void refreshArtwork(next.id, generation);
@@ -434,32 +554,79 @@ async function refresh() {
     else watchdog = window.setTimeout(refresh, session?.playing ? 1000 : 2200);
   }
 }
-function motionOptions(p: DynamicPalette, w: number, h: number) {
+const PARALLAX_DEMO_QUAD = ['#3b5a8c', '#a21559', '#684078', '#9e5a38'] as const;
+const PARALLAX_VISUAL_DEMO_QUAD = ['#77716a', '#c49a32', '#a67a26', '#49351c'] as const;
+
+function motionOptions(p: DynamicPalette, w: number, h: number, styleId = preview) {
+  const defaultParallaxPlate = styleId === 'fisheye'
+    && !settings.activeColor
+    && !settings.paletteLocked
+    && settings.matchArt
+    && settings.mode !== 'manual'
+    && !fixturePalettePinned;
   return {
+    ...(fixtureMode ? {syntaxMotion:fixtureSyntaxMotion,syntaxEntry:fixtureSyntaxEntry,syntaxFreezeMs:fixtureSyntaxFreeze} : {}),
     width:w,height:h,foreground:settings.textColor || p.foreground,
     active:settings.activeColor || p.foreground,muted:settings.inactiveColor || p.mutedForeground,
-    highlightBackground:p.accent,highlightForeground:readableInk(p.accent),
+    highlightBackground:defaultParallaxPlate ? '#f8f8fc' : p.accent,
+    highlightForeground:defaultParallaxPlate ? '#11131a' : readableInk(p.accent),
+    primary:p.primary,secondary:p.secondary,surface:p.surface,echoes:fixtureEchoesOverride,
+    echoesTelemetry:fixtureMode ? (sample: import('./motion/echoesEvents').EchoesTelemetry) => {
+      if(fixtureEchoesTrace.length>=5)fixtureEchoesTrace.shift();
+      fixtureEchoesTrace.push(sample);
+    } : undefined,
     font:settings.font,weight:settings.weight,size:settings.size/100,
     intensity:settings.intensity/100,speed:settings.motionSpeed/100,
     reducedMotion:fixtureReducedOverride ?? reduced.matches,
     contrast:settings.contrast/100,motionBlur:settings.motionBlur/100,
+    constellationMode:settings.constellationMode,constellation:settings.constellation,
+    branchFamily:settings.branchFamily,webSpider:settings.webSpider,
+    mapWorld:settings.mapWorld,mapVariation:settings.mapVariation,mapWorldLocked:settings.mapWorldLocked,mapSemantic:settings.mapSemantic,
+    notificationVariant:settings.notificationVariant,paymentVariant:settings.paymentVariant,
+    opticalCurvature:settings.opticalCurvature/100,
+    motionImpact:settings.motionImpact/100,
+    accentIntensity:settings.accentIntensity/100,
+    illustrationDensity:settings.illustrationDensity/100,
+    illustrationMode:settings.illustrationMode,
+    ambientIllustrationMode:settings.ambientIllustrationMode,
+    illustrationSize:settings.illustrationSize/100,
+    illustrationOpacity:settings.illustrationOpacity/100,
+    illustrationPlacement:settings.illustrationPlacement,
+    ambientSilhouettes:settings.ambientSilhouettes,
+    silhouetteOpacity:settings.silhouetteOpacity/100,
+    silhouetteSize:settings.silhouetteSize/100,
+    visualFont:settings.visualFont,
+    visualWeight:settings.visualWeight,
     overlay:fixtureOverlayOverride ?? overlay,
     pixelRatio:renderer?.getPixelRatio() ?? Math.min(devicePixelRatio, 1.5),
   };
 }
-function backdropSettings() {
+function backdropSettings(curated = false) {
   const isReduced = fixtureReducedOverride ?? reduced.matches;
+  const demoQuad = curated && settings.mode === 'atmospheric'
+    ? (preview === 'fisheye'
+        ? PARALLAX_DEMO_QUAD
+        : preview === 'fisheye-visual'
+          ? PARALLAX_VISUAL_DEMO_QUAD
+          : undefined)
+    : undefined;
   return {
-    mode:settings.mode, saturation:settings.saturation/100, brightness:settings.brightness/100,
+    mode:settings.mode, saturation:settings.saturation/100, vibrance:settings.vibrance/100, highlightShoulder:settings.highlightShoulder/100, brightness:settings.brightness/100,
     darkVeil:settings.darkness/100, motion:isReduced ? 0 : settings.backgroundMotion/100, grain:settings.grain/100,
     blur:settings.blur/100, glass:settings.glass/100, tint:settings.tint/100, artworkDataUrl:artwork?.dataUrl,
     contrast:settings.contrast/100, reducedMotion:isReduced, vignette:settings.vignette/100,
+    demoQuad,
     zenPoints:settings.zenPoints, zenBlendMode:settings.zenBlendMode, zenAuto:settings.zenAuto, zenRotation:settings.zenRotation,
   };
+}
+function curatedDemo() {
+  return !overlay && demo && settings.matchArt && !settings.paletteLocked &&
+    settings.mode !== 'manual' && !fixturePalettePinned;
 }
 function invalidate() {
   if (!frameRequest && showing && !document.hidden && renderer) frameRequest = requestAnimationFrame(draw);
 }
+window.addEventListener('eonara-illustrations-ready', () => { invalidate(); galleryDirty = true; requestGallery(); });
 function renderFrame(now: number, force = false) {
   if (!renderer || !background || !motion || (!force && document.hidden) || !showing) return;
   const nextPalette = transition.sample(now);
@@ -470,7 +637,7 @@ function renderFrame(now: number, force = false) {
     if (ui) ui.data.palette = uiData().palette;
     themeToDom(palette); lastTheme = now; lastPaletteForDom = palette; lastMaterialControls = materialControls;
   }
-  const doc = lyrics ?? (!session ? standaloneImport : undefined);
+  const doc = presentationDocument();
   const timed = doc && !['instrumental','unavailable','plain'].includes(doc.quality);
   const useDemo = !overlay && demo;
   const usable = useDemo || (timed && (!session || clock.valid));
@@ -481,14 +648,22 @@ function renderFrame(now: number, force = false) {
   const transport = useDemo ? projectTransport(demoAt(now), activeDemoDuration()) :
     rehearsal ? projectTransport(demoAt(now, rehearsalEnd), rehearsalEnd) :
     projectTransport(clock.valid ? clock.at(now) : undefined, session?.durationMs, offset);
-  const position = fixtureMode && useDemo && paused ? demoPosition : (transport.cueTime ?? 0);
-  const lines: readonly CueLine[] = useDemo ? activeDemoLines() : usable && (!effectiveOverlay || onOverlay) ? doc!.lines : [];
+  const sourcePosition = fixtureMode && useDemo && paused ? demoPosition : (transport.cueTime ?? 0);
+  let position=sourcePosition;
+  let lines: readonly LyricLine[] = useDemo ? activeDemoLines() : usable && (!effectiveOverlay || onOverlay) ? doc!.lines : [];
+  const captionActive = !useDemo && doc?.quality === 'generated-asr' && lines.length > 0 && (!effectiveOverlay || onOverlay);
+  ui?.displayCaptionBadge(captionActive);
+  if (overlayCaptionBadge && overlayCaptionBadge.hidden !== !captionActive) overlayCaptionBadge.hidden = !captionActive;
   const w = stage.clientWidth, h = stage.clientHeight;
   if (w < 10 || h < 10) return;
   if (w !== width || h !== height) {
     width = w; height = h; renderer.setSize(w,h,false);
   }
-  const s = backdropSettings();
+   const curated = curatedDemo();
+   document.documentElement.classList.toggle('curated-demo', curated);
+   // Catalog previews belong to the Demo, not the hero's manual/locked grade.
+   document.documentElement.classList.toggle('curated-gallery', !overlay && demo);
+   const s = demoBackdrop(backdropSettings(curated), curated);
   renderer.setClearColor(effectiveOverlay ? 0x0a0c13 : 0x0b101a, effectiveOverlay ? settings.backdrop/100 : 1);
   renderer.clear();
   if (!effectiveOverlay) {
@@ -497,15 +672,21 @@ function renderFrame(now: number, force = false) {
     renderer.render(background.scene, background.camera);
     renderer.clearDepth();
   }
-  if (lines.length) {
-    motion.sample(overlay ? settings.activeStyle : preview,lines,Math.max(0,position),motionOptions(palette,w,h));
+  let options:import('./motion/types').MotionOptions=motionOptions(palette,w,h,overlay?settings.activeStyle:preview);
+  if(developer&&!overlay&&settings.developerMode){
+    const sampled=developer.sample(preview,options,now,lines,position,
+      useDemo?activeDemoDuration():session?.durationMs??rehearsalEnd,activeDemoLines(),activeDemoDuration());
+    options=sampled.options;lines=sampled.lines;position=sampled.time;
+  }
+  if (motion.sample(overlay ? settings.activeStyle : preview,lines,Math.max(0,position),options)) {
     renderer.render(motion.scene, motion.camera);
   }
   ui?.tick(transport, !useDemo && !rehearsal);
-  if (useDemo) { tone.tick(position,!paused); }
+  if (useDemo) { tone.tick(sourcePosition,!paused&&!developer?.independent); }
   if (!overlay && !fixtureMode) requestGallery(now);
-  if (!fixtureMode && (fading || (!overlay && ((useDemo || rehearsal) ? !paused : !!session?.playing)) ||
-    (overlay && onOverlay && lines.length > 0 && session?.playing))) invalidate();
+  if (developer?.needsFrame||(!fixtureMode && (fading ||
+    (!overlay && !developer?.independent && ((useDemo || rehearsal) ? !paused : !!session?.playing)) ||
+    (overlay && onOverlay && lines.length > 0 && session?.playing)))) invalidate();
 }
 function draw(now: number) {
   frameRequest = 0;
@@ -528,20 +709,45 @@ function requestGallery(now = performance.now()) {
     try {
       if (!thumbRenderer) {
         thumbRenderer = new WebGLRenderer({alpha:true,antialias:true,powerPreference:'low-power'});
-        thumbRenderer.setSize(180,88,false); thumbScene = new MotionScene();
+        thumbScene = new MotionScene();
       }
       const tile = visible[galleryIndex++ % visible.length];
       const tileId = tile.dataset.style!;
-      const tilePalette = demo && settings.matchArt && !settings.paletteLocked ? demoStylePalette(tileId) : palette;
+      const curated = !overlay && demo;
+      const tilePalette = curated ? demoStylePalette(tileId) : palette;
       const c = tile.querySelector('canvas')!, ctx = c.getContext('2d')!;
-      const opts = motionOptions(tilePalette,180,88);
-      thumbScene!.sample(tileId,demoLines,Math.max(250, demoAt()),opts);
+      const tw = curated ? Math.max(180, Math.round(tile.clientWidth)) : 180;
+      const th = curated ? Math.max(88, Math.round(tile.clientHeight)) : 88;
+      // The immersive sphere needs a contained hero aspect, not a wide-card
+      // crop that pushes its focal phrase outside the thumbnail. Main camera unchanged.
+      const contained = curated && (tileId === 'orbit-360' || tileId === 'fisheye' || tileId === 'fisheye-visual');
+      const renderHeight = tileId === 'orbit-360'
+        ? Math.round(tw * .625)
+        : contained
+          ? Math.round(tw * .56)
+          : th;
+      const dpr = curated ? Math.min(devicePixelRatio, 2) : 1;
+      thumbRenderer.setPixelRatio(dpr);
+      thumbRenderer.setSize(tw,renderHeight,false);
+      if (c.width !== Math.round(tw*dpr) || c.height !== Math.round(th*dpr)) {
+        c.width = Math.round(tw*dpr); c.height = Math.round(th*dpr);
+      }
+      const opts = motionOptions(tilePalette,tw,renderHeight,tileId);
+      opts.pixelRatio = dpr;
+      thumbScene!.sample(tileId,demoLines,curated ? galleryDemoTime(demoAt()) : Math.max(250, demoAt()),opts);
       thumbRenderer.setClearColor(0x20263a, 0); thumbRenderer.render(thumbScene!.scene,thumbScene!.camera);
-      ctx.fillStyle = tilePalette.background; ctx.fillRect(0,0,180,88);
-      const light = ctx.createRadialGradient(119,10,0,110,40,154);
-      light.addColorStop(0,tilePalette.primary); light.addColorStop(1,'#00000000');
-      ctx.fillStyle = light; ctx.fillRect(0,0,180,88);
-      ctx.drawImage(thumbRenderer.domElement,0,0);
+      ctx.clearRect(0,0,c.width,c.height);
+      if (!curated) {
+        ctx.fillStyle = tilePalette.background; ctx.fillRect(0,0,180,88);
+        const light = ctx.createRadialGradient(119,10,0,110,40,154);
+        light.addColorStop(0,tilePalette.primary); light.addColorStop(1,'#00000000');
+        ctx.fillStyle = light; ctx.fillRect(0,0,180,88);
+      }
+      if (contained) {
+        const dw = c.height * tw / renderHeight;
+        ctx.drawImage(thumbRenderer.domElement,(c.width-dw)/2,0,dw,c.height);
+      } else ctx.drawImage(thumbRenderer.domElement,0,0);
+      if (fixtureMode) c.dataset.gallerySample = String(curated ? galleryDemoTime(demoAt()) : Math.max(250,demoAt()));
       galleryAt = performance.now();
       if (galleryDirty && galleryIndex % visible.length > 0) requestGallery();
       else galleryDirty = false;
@@ -550,10 +756,26 @@ function requestGallery(now = performance.now()) {
 }
 if (overlay) {
   stage = document.createElement('div'); stage.className = 'stage'; root.append(stage);
+  overlayCaptionBadge = document.createElement('div');
+  overlayCaptionBadge.className = 'generated-caption-pill';
+  overlayCaptionBadge.setAttribute('role', 'status');
+  overlayCaptionBadge.textContent = GENERATED_CAPTION_BADGE;
+  overlayCaptionBadge.hidden = true;
+  root.append(overlayCaptionBadge);
 } else {
   ui = new WorkspaceUi(root,styles,uiData(),{ action:(name,value) => { void action(name,value).catch(ex => notify(String(ex))); },
     setting:updateSetting,seek,importFile:(file,target) => void importFile(file,target) });
   stage = ui.stage;
+  immersive = new ImmersiveController(root, async enabled => {
+    if(isTauri()) return native<boolean>('main_fullscreen',{enabled,monitor:settings.immersiveMonitor || null});
+    if(fixtureMode)return enabled; // Layout/keyboard fixture only, not native fullscreen proof.
+    if(enabled)await root.requestFullscreen();
+    else if(document.fullscreenElement)await document.exitFullscreen();
+    return !!document.fullscreenElement;
+  }, () => { invalidate(); markGallery(); });
+  if(isTauri())void listen<boolean>('main_fullscreen_changed',e=>immersive?.sync(e.payload)).catch(console.warn);
+  else document.addEventListener('fullscreenchange',()=>{ if(!fixtureMode)immersive?.sync(!!document.fullscreenElement); });
+  window.addEventListener('beforeunload',()=>immersive?.dispose());
   root.querySelector('.tiles')?.addEventListener('scroll', markGallery, {passive:true});
   window.addEventListener('scroll',markGallery,{passive:true});
 }
@@ -573,11 +795,18 @@ try {
 } catch (ex) {
   console.error(ex); ui?.error('GPU rendering could not start. An accelerated WebGL 2 device is required.');
 }
+if(settings.developerMode&&!overlay)void syncDeveloper();
+window.addEventListener('beforeunload',()=>developer?.dispose());
 onSettingsChange(next => {
   const old = settings; settings = next;
+  if(old.developerMode!==next.developerMode)void syncDeveloper();
   if (overlay) settings = {...next,overlay:showing};
-  if (old.font !== next.font || old.weight !== next.weight) void ensureFont(next.font);
-  if (old.estimated !== next.estimated || old.autoLookup !== next.autoLookup) void refreshLyrics();
+  if (old.font !== next.font || old.weight !== next.weight || old.visualFont !== next.visualFont || old.visualWeight !== next.visualWeight) {
+    void ensureFont(next.font);
+    if (next.visualFont) void ensureFont(next.visualFont);
+  }
+  if (old.autoLookup !== next.autoLookup) void refreshLyrics();
+  if (!next.liveCaptions) { liveCaptionSegments = []; liveCaptionDoc = undefined; }
   if (old.sourceId !== next.sourceId) void refresh();
   if (key && next.rememberOffset) offset = next.offsets[key] || 0;
   locked = savedPalette('locked'); pickPalette(); updateUi(); invalidate();
@@ -613,16 +842,34 @@ if (isTauri()) {
     }).catch(console.warn);
   }
   void listen('media_changed', () => { void refresh(); }).catch(console.warn);
+  void listen<{key:string}>('lyricmotion-lyrics-changed', e => {
+    if (e.payload.key === key) void refreshLyrics();
+  }).catch(console.warn);
   void listen<NativeOverlayState>('overlay_state', e => onOverlayState(e.payload)).catch(console.warn);
   void listen<{key:string;offset:number}>('lyricmotion-offset', e => {
     if (overlay && e.payload.key === key) { offset = e.payload.offset; invalidate(); }
   }).catch(console.warn);
+  void listen<LiveCaptionStatus>('captions_status', e => {
+    captionStatus = e.payload;
+    if (!e.payload.enabled || e.payload.drmSilenceDetected) {
+      liveCaptionSegments = []; liveCaptionDoc = undefined;
+    }
+    updateUi(); invalidate();
+  }).catch(console.warn);
+  void listen<LiveCaptionSegment>('captions_segment', e => {
+    if (!settings.liveCaptions) return;
+    liveCaptionSegments = [...liveCaptionSegments.filter(x => x.id !== e.payload.id), e.payload];
+    liveCaptionDoc = buildLiveCaptionDocument(liveCaptionSegments);
+    updateUi(); invalidate();
+  }).catch(console.warn);
+  void native<LiveCaptionStatus>('get_caption_status').then(s => { captionStatus = s; updateUi(); }).catch(() => {});
   void refresh();
   void native<NativeOverlayState>('overlay_state').then(onOverlayState).catch(() => {});
 }
 
 if (fixtureMode) {
   interface FixturePatch {
+    sceneSettings?: Partial<Pick<Settings,'constellationMode'|'constellation'|'branchFamily'|'webSpider'|'mapWorld'|'mapVariation'|'mapWorldLocked'|'mapSemantic'|'notificationVariant'|'paymentVariant'>>
     styleId?: string
     fixtureId?: string
     customLines?: LyricLine[]
@@ -636,6 +883,23 @@ if (fixtureMode) {
     intensity?: number
     speed?: number
     contrast?: number
+    saturation?: number
+    vibrance?: number
+    highlightShoulder?: number
+    opticalCurvature?: number
+    motionImpact?: number
+    accentIntensity?: number
+    illustrationDensity?: number
+    illustrationMode?: IllustrationMode
+    ambientIllustrationMode?: IllustrationMode
+    illustrationSize?: number
+    illustrationOpacity?: number
+    illustrationPlacement?: import('./illustrations/registry').IllustrationPlacement
+    ambientSilhouettes?: boolean
+    silhouetteOpacity?: number
+    silhouetteSize?: number
+    visualFont?: string
+    visualWeight?: number
     grain?: number
     darkness?: number
     font?: string
@@ -643,9 +907,16 @@ if (fixtureMode) {
     bgTimeMs?: number
     palette?: { primary: string; secondary: string; accent: string }
     matchArt?: boolean
+    syntaxMotion?: Partial<import('./motion/syntaxMotion').SyntaxMotion>
+    syntaxEntry?: Partial<import('./motion/syntaxEntry').SyntaxEntry>
+    syntaxFreezeMs?: number | null
+    echoes?: Partial<EchoesParams>
   }
   const applyPatch = (patch?: FixturePatch) => {
     if (!patch) return;
+    if (patch.syntaxMotion) fixtureSyntaxMotion = patch.syntaxMotion;
+    if (patch.syntaxEntry) fixtureSyntaxEntry = patch.syntaxEntry;
+    if (patch.syntaxFreezeMs !== undefined) fixtureSyntaxFreeze = patch.syntaxFreezeMs===null?undefined:Math.max(0,patch.syntaxFreezeMs);
     let styleChanged = false;
     if (patch.styleId && styles.some(s => s.id === patch.styleId)) {
       if (preview !== patch.styleId) styleChanged = true;
@@ -662,13 +933,32 @@ if (fixtureMode) {
     if (patch.reducedMotion !== undefined) fixtureReducedOverride = patch.reducedMotion;
     if (patch.overlay !== undefined) fixtureOverlayOverride = patch.overlay;
     if (patch.bgTimeMs !== undefined) fixtureBgTimeMs = patch.bgTimeMs;
+    if (patch.echoes !== undefined) fixtureEchoesOverride = patch.echoes;
     if (patch.dpr !== undefined && renderer) renderer.setPixelRatio(clamp(patch.dpr, 1, 2.5));
     const nextSettings = { ...settings };
+    if(patch.sceneSettings)Object.assign(nextSettings,patch.sceneSettings);
     if (patch.mode !== undefined) nextSettings.mode = patch.mode;
     if (patch.size !== undefined) nextSettings.size = patch.size;
     if (patch.intensity !== undefined) nextSettings.intensity = patch.intensity;
     if (patch.speed !== undefined) nextSettings.motionSpeed = patch.speed;
     if (patch.contrast !== undefined) nextSettings.contrast = patch.contrast;
+    if (patch.saturation !== undefined) nextSettings.saturation = patch.saturation;
+    if (patch.vibrance !== undefined) nextSettings.vibrance = patch.vibrance;
+    if (patch.highlightShoulder !== undefined) nextSettings.highlightShoulder = patch.highlightShoulder;
+    if (patch.opticalCurvature !== undefined) nextSettings.opticalCurvature = patch.opticalCurvature;
+    if (patch.motionImpact !== undefined) nextSettings.motionImpact = patch.motionImpact;
+    if (patch.accentIntensity !== undefined) nextSettings.accentIntensity = patch.accentIntensity;
+    if (patch.illustrationDensity !== undefined) nextSettings.illustrationDensity = patch.illustrationDensity;
+    if (patch.illustrationMode !== undefined) nextSettings.illustrationMode = patch.illustrationMode;
+    if (patch.ambientIllustrationMode !== undefined) nextSettings.ambientIllustrationMode = patch.ambientIllustrationMode;
+    if (patch.illustrationSize !== undefined) nextSettings.illustrationSize = patch.illustrationSize;
+    if (patch.illustrationOpacity !== undefined) nextSettings.illustrationOpacity = patch.illustrationOpacity;
+    if (patch.illustrationPlacement !== undefined) nextSettings.illustrationPlacement = patch.illustrationPlacement;
+    if (patch.ambientSilhouettes !== undefined) nextSettings.ambientSilhouettes = patch.ambientSilhouettes;
+    if (patch.silhouetteOpacity !== undefined) nextSettings.silhouetteOpacity = patch.silhouetteOpacity;
+    if (patch.silhouetteSize !== undefined) nextSettings.silhouetteSize = patch.silhouetteSize;
+    if (patch.visualFont !== undefined) { nextSettings.visualFont = patch.visualFont; if (patch.visualFont) void ensureFont(patch.visualFont); }
+    if (patch.visualWeight !== undefined) nextSettings.visualWeight = patch.visualWeight;
     if (patch.grain !== undefined) nextSettings.grain = patch.grain;
     if (patch.darkness !== undefined) nextSettings.darkness = patch.darkness;
     if (patch.weight !== undefined) nextSettings.weight = patch.weight;
@@ -693,12 +983,45 @@ if (fixtureMode) {
     updateUi();
   };
   (window as unknown as { __lyricFixture: unknown }).__lyricFixture = {
+    sceneCases: () => ({
+      variants:sceneVariantCases,
+      worlds:mapWorlds.map(w=>({id:w.id,name:w.name})),
+      constellations:astronomicalFormations.map(g=>({id:g.id,name:g.name})),
+      branchFamilies:['willow','coral','roots'],
+    }),
+    prepareLyrics: (result: LyricsResult, estimate = true) => estimate ? estimateLyrics(result) : result,
+    parseLyrics: (text: string, format: Parameters<typeof parseLyrics>[1]) => parseLyrics(text, format),
+    styles: () => styles.map(s => s.id),
     specs: () => allFixtureIds.map(id => {
       const s = fixtureSpecs[id];
       return { id: s.id, label: s.label, durationMs: s.durationMs, sampleTimesMs: s.sampleTimesMs, lineCount: s.lines.length };
     }),
     waitFonts: () => document.fonts.ready,
+    setDeveloperMode: async (enabled:boolean) => {
+      settings={...settings,developerMode:enabled};
+      await syncDeveloper();
+      updateUi();renderFrame(performance.now(),true);
+    },
+    waitIllustrations: waitForArt,
+    illustrationCache: artCacheStats,
+    illustrationGpu: () => motion?.resourceStats(),
+    resources: () => ({
+      main: motion?.resourceStats(), gallery: thumbScene?.resourceStats(),
+      renderer: renderer && { memory: { ...renderer.info.memory }, programs: renderer.info.programs?.length,
+        contextLost: renderer.getContext().isContextLost() },
+      galleryRenderer: thumbRenderer && { memory: { ...thumbRenderer.info.memory }, programs: thumbRenderer.info.programs?.length,
+        contextLost: thumbRenderer.getContext().isContextLost() },
+      illustrations: artCacheStats(),
+    }),
+    // Controlled native qualification only: sample the real source and gallery
+    // without replacing native transport data with a synthetic media clock.
+    renderSource: () => {
+      demo = false;
+      renderFrame(performance.now(), true);
+      requestGallery();
+    },
     renderAt: (timeMs: number, patch?: FixturePatch) => {
+      fixtureEchoesTrace.length = 0;
       demo = true;
       paused = true;
       demoPosition = Math.max(0, timeMs);
@@ -712,9 +1035,11 @@ if (fixtureMode) {
         viewport: [stage.clientWidth, stage.clientHeight] as const,
         palette,
         inspection: motion?.inspect(),
+        echoesTelemetry: [...fixtureEchoesTrace],
       };
     },
     inspect: () => motion?.inspect(),
+    sourceState: () => ({demo,paused,demoPosition,clockValid:clock.valid}),
   };
 }
 

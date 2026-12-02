@@ -1,4 +1,5 @@
 import type { LyricLine, LyricWord } from './types'
+import { segmentWords } from '../lyrics/segmentation'
 
 export function upperBound<T extends LyricWord>(items: readonly T[], t: number): number {
   let a = 0, b = items.length
@@ -11,10 +12,14 @@ export function upperBound<T extends LyricWord>(items: readonly T[], t: number):
 }
 
 export interface Token extends LyricWord {
+  startMs: number
   id: string
   tokenIndex: number
   from: number
   to: number
+  /** A presentation onset is never an authoritative/estimated/generated singing cue. */
+  origin?: 'source-word' | 'estimated' | 'generated-asr' | 'presentation'
+  sourceSpan?: readonly [number, number]
 }
 
 export interface Cue extends LyricLine {
@@ -25,6 +30,7 @@ export interface Cue extends LyricLine {
   rtl: boolean
   mixed: boolean
   prefixEnd: number
+  timingQuality?: 'word' | 'estimated' | 'generated-asr' | 'line' | 'mixed'
 }
 
 export const rtlScript = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u
@@ -56,16 +62,18 @@ function alignTokens(line: LyricLine, cueIndex: number): Token[] {
     if (from < 0 && lower.length === line.text.length) from = lower.indexOf(text.toLowerCase(), cursor)
     const to = from + text.length
     if (from < 0 || !boundaries.has(from) || !boundaries.has(to)) continue
-    const tokenIndex = tokens.length
-    tokens.push({
-      id: `c${cueIndex}:t${tokenIndex}`,
-      tokenIndex,
-      startMs,
-      endMs,
-      text: line.text.slice(from, to),
-      from,
-      to,
-    })
+    // A timestamped span may be a phrase, not a linguistic word. Split its
+    // geometry but keep exactly the same authentic interval on every child.
+    const pieces = segmentWords(line.text.slice(from, to))
+    for (const unit of pieces) {
+      const tokenIndex = tokens.length
+      tokens.push({
+        id: `c${cueIndex}:t${tokenIndex}`, tokenIndex, startMs, endMs,
+        text: unit.text, from: from + unit.from, to: from + unit.to,
+        origin: pieces.length > 1 ? 'presentation' : word.timingOrigin ?? 'source-word',
+        sourceSpan: [word.startMs, word.endMs],
+      })
+    }
     cursor = to
   }
   return tokens
@@ -79,6 +87,34 @@ export function buildTimeline(lines: readonly LyricLine[]): Cue[] {
     .sort((a, b) => a.startMs - b.startMs)
     .map((line, index) => {
       const words = alignTokens(line, index)
+      const units = segmentWords(line.text)
+      // Untimed units get a short line-entry cascade, not a singing estimate.
+      // No token from this cascade can become active or produce a word mask.
+      const entrance = Math.min(900, (line.endMs - line.startMs) * .28)
+      const tokens = units.map((unit, i): Token => {
+        const covered = words.filter(word => word.from < unit.to && word.to > unit.from)
+        const source = covered[0]
+        if (source) return { ...source, ...unit, endMs: covered.at(-1)!.endMs,
+          id: `c${index}:t${i}`, tokenIndex: i }
+        const startMs = line.startMs + Math.round(entrance * i / Math.max(1, units.length - 1))
+        return { ...unit, id: `c${index}:t${i}`, tokenIndex: i,
+          startMs, endMs: line.endMs, origin: 'presentation' }
+      })
+      // Partial coverage: put an explicitly non-synchronized entry cascade in
+      // the available hole, rather than stealing focus from a genuine word at
+      // its onset. Source intervals are never moved or replaced.
+      if (words.length) for (let i = 0; i < tokens.length;) {
+        if (tokens[i].origin !== 'presentation' || tokens[i].sourceSpan) { i++; continue }
+        let end = i + 1
+        while (end < tokens.length && tokens[end].origin === 'presentation' && !tokens[end].sourceSpan) end++
+        const previous = tokens[i - 1], next = tokens[end]
+        const right = next?.startMs ?? line.endMs
+        let left = previous ? Math.min(right, previous.endMs) : line.startMs
+        if (!next && left >= right) left = Math.max(previous?.startMs ?? line.startMs, right - entrance)
+        const span = Math.min(900, Math.max(0, right - left))
+        for (let k = i; k < end; k++) tokens[k].startMs = Math.round(left + span * (k - i) / (end - i))
+        i = end
+      }
       const rtl = rtlScript.test(line.text), mixed = rtl && strongLtr.test(line.text)
       prefixEnd = Math.max(prefixEnd, line.endMs)
       return {
@@ -88,10 +124,13 @@ export function buildTimeline(lines: readonly LyricLine[]): Cue[] {
         prefixEnd,
         rtl,
         mixed,
-        timed: words.length > 0,
-        tokens: words.length > 0
-          ? words
-          : [{ ...line, id: `c${index}:t0`, tokenIndex: 0, from: 0, to: line.text.length }],
+        timed: words.some(w => w.origin !== 'presentation'),
+        timingQuality: words.some(w => w.origin !== 'presentation')
+          ? words.every(w => w.origin === 'estimated') ? 'estimated'
+          : words.every(w => w.origin === 'generated-asr') ? 'generated-asr'
+          : tokens.some(w => w.origin !== 'source-word') ? 'mixed' : 'word'
+          : 'line',
+        tokens,
       }
     })
 }
@@ -101,6 +140,18 @@ export function findCue(cues: readonly Cue[], t: number): Cue | undefined {
     if (t < cues[i].endMs) return cues[i]
   }
   return undefined
+}
+
+/** Presentation-only bridge. Never changes source timing or selects a future cue.
+ * A known next onset must be within 2600 ms; longer rests and the final tail clear.
+ */
+export function displayCue(cues: readonly Cue[], t: number): Cue | undefined {
+  const active = findCue(cues, t)
+  if (active || !Number.isFinite(t)) return active
+  const i = upperBound(cues, t) - 1
+  const previous = cues[i], next = cues[i + 1]
+  return previous && next && next.startMs - previous.endMs <= 2600
+    && t >= previous.endMs ? previous : undefined
 }
 
 /** Return cues within a deterministic history window ending at `cueIndex` inside `maxAgeMs`. */
@@ -120,7 +171,8 @@ export function tokenIndex(cue: Cue, t: number): number {
 
 export function activeToken(cue: Cue, t: number): Token | undefined {
   let i = upperBound(cue.tokens, t) - 1
-  for (; i >= 0; i--) if (t < cue.tokens[i].endMs) return cue.tokens[i]
+  if (t < cue.startMs || t >= cue.endMs) return undefined
+  for (; i >= 0; i--) if (cue.tokens[i].origin !== 'presentation' && t < cue.tokens[i].endMs) return cue.tokens[i]
   return undefined
 }
 
@@ -129,7 +181,48 @@ export const mix = (a: number, b: number, t: number) => a + (b - a) * t
 export const smooth = (t: number) => { const x = clamp(t); return x * x * (3 - 2 * x) }
 export const smoother = (t: number) => { const x = clamp(t); return x * x * x * (x * (x * 6 - 15) + 10) }
 export const settle = (t: number) => { const x = clamp(t); return 1 - (1 - x) ** 3 }
+export const impulse = (t: number) => { const x = clamp(t); return 1 - (1 - x) ** 4 }
 export const spring = (t: number) => { const x = clamp(t); return 1 - (1 - x) ** 3 * Math.cos(x * 5.2) }
+/** Spring-shaped approach with zero-slope settle; weights below .5 do not overshoot unity. */
+export const recoil = (t: number, weight = .28) => mix(settle(t), spring(t), clamp(weight))
+
+/**
+ * Windowed 2nd-order underdamped step response with C2 quintic settle tail on [0.78, 1].
+ * Normalized so peak occurs near u = 0.45:
+ *   zeta = 0.73   -> ~+3.49% overshoot
+ *   zeta = 0.6901 -> ~+5.00% overshoot
+ *   zeta = 0.62   -> ~+8.35% overshoot
+ */
+export function overshootImpulse(u: number, zeta = .6901): number {
+  const x = clamp(u)
+  if (x <= 0) return 0
+  if (x >= 1) return 1
+  const z = clamp(zeta, .35, .98)
+  const sq = Math.sqrt(Math.max(1e-6, 1 - z * z))
+  const wn = Math.PI / (.45 * sq)
+  const wd = wn * sq
+  const decay = Math.exp(-z * wn * x)
+  const raw = 1 - decay * (Math.cos(wd * x) + (z / sq) * Math.sin(wd * x))
+  if (x <= .78) return raw
+  return mix(raw, 1, smoother((x - .78) / .22))
+}
+
+/** Exact analytic derivative d/du overshootImpulse(u, zeta) over (0, 1). */
+export function overshootSlope(u: number, zeta = .6901): number {
+  if (u <= 0 || u >= 1) return 0
+  const z = clamp(zeta, .35, .98)
+  const sq = Math.sqrt(Math.max(1e-6, 1 - z * z))
+  const wn = Math.PI / (.45 * sq)
+  const wd = wn * sq
+  const decay = Math.exp(-z * wn * u)
+  const raw = 1 - decay * (Math.cos(wd * u) + (z / sq) * Math.sin(wd * u))
+  const rawSlope = (wn / sq) * decay * Math.sin(wd * u)
+  if (u <= .78) return rawSlope
+  const w = (u - .78) / .22
+  const blend = smoother(w)
+  const dBlend = (30 * w * w * (1 - w) * (1 - w)) / .22
+  return rawSlope * (1 - blend) + (1 - raw) * dBlend
+}
 
 export function hash(text: string): number {
   let h = 2166136261

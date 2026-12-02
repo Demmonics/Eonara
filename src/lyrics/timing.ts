@@ -1,4 +1,5 @@
 import { unavailable, type LyricsResult } from './types'
+import { segmentWords, wordWeight } from './segmentation'
 
 export interface RawCue {
   startMs: number
@@ -24,18 +25,27 @@ export function timedResult(raw: RawCue[], durationMs?: number): LyricsResult {
   }
   const visible = lines.filter(({ text }) => text.trim()).map(({ i, ...line }) => {
     const rawWords = cues[i]!.words
-    if (!rawWords?.length || rawWords.map(word => word.text).join('') !== line.text) return line
-    const words = rawWords.map((word, j) => ({
-      startMs: word.startMs,
-      endMs: word.endMs ?? rawWords[j + 1]?.startMs ?? line.endMs,
-      text: word.text,
-    }))
-    if (words.some((word, j) => word.startMs < line.startMs || word.endMs < word.startMs
-      || word.endMs > line.endMs || (j > 0 && word.startMs < words[j - 1]!.startMs))) return line
-    return { ...line, words }
+    if (!rawWords?.length) return line
+    let cursor = 0, previousStart = line.startMs
+    // Validate spans individually. A missing/malformed neighbour must not erase
+    // valid authentic coverage and cause the estimator to replace it wholesale.
+    const words = rawWords.flatMap((word, j) => {
+      const endMs = word.endMs ?? rawWords.slice(j + 1).find(next =>
+        Number.isFinite(next.startMs) && next.startMs > word.startMs)?.startMs ?? line.endMs
+      const text = word.text.trim()
+      const from = text ? line.text.indexOf(text, cursor) : -1
+      if (from < 0 || !Number.isFinite(word.startMs) || !Number.isFinite(endMs)
+        || word.startMs < previousStart || word.startMs < line.startMs
+        || endMs <= word.startMs || endMs > line.endMs) return []
+      cursor = from + text.length
+      previousStart = word.startMs
+      return [{startMs:word.startMs,endMs,text:word.text}]
+    })
+    return words.length ? { ...line, words } : line
   })
   return visible.length
-    ? { lines: visible, quality: visible.some(line => 'words' in line) ? 'word' : 'line' }
+    ? { lines: visible, quality: visible.some(line => 'words' in line
+      && line.words?.some(word => segmentWords(word.text).length === 1)) ? 'word' : 'line' }
     : unavailable('No timed lyrics in the file.')
 }
 
@@ -44,21 +54,68 @@ export function plainResult(source: string): LyricsResult {
   return lines.some(line => line.text.trim()) ? { lines, quality: 'plain' } : unavailable('No lyrics in the file.')
 }
 
-/** Call only after the user opts in. This spreads text across the track without analyzing the audio. */
-export function estimateLyrics(result: LyricsResult, durationMs?: number): LyricsResult {
-  if (result.quality !== 'plain' || typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) return result
-  const lines = result.lines.filter(line => line.text.trim())
-  const weights = lines.map(line => Math.max(1, Math.sqrt([...line.text.trim()].length)))
-  const total = weights.reduce((sum, weight) => sum + weight, 0)
-  let position = 0
-  return {
-    ...result,
-    quality: 'estimated',
-    message: 'Estimated timing only; not synchronized to the audio.',
-    lines: lines.map((line, i) => {
-      const startMs = Math.round(position / total * durationMs)
-      position += weights[i]!
-      return { text: line.text, startMs, endMs: Math.round(position / total * durationMs) }
-    }),
+/** Presentation-time estimate inside synchronized line boundaries only.
+ * Authentic (including partial) word lists are never rewritten. No audio access.
+ * Long provider intervals are capped rather than stretched across instrumentals.
+ */
+export function estimateLyrics(result: LyricsResult, _durationMs?: number): LyricsResult {
+  if (!['line', 'word', 'estimated'].includes(result.quality)) return result
+  let changed = false
+  const lines = result.lines.map(line => {
+    if (line.words?.length || !Number.isFinite(line.startMs) || !Number.isFinite(line.endMs) || line.endMs <= line.startMs) return line
+    const units = segmentWords(line.text)
+    if (!units.length) return line
+    const weights = units.map(u => wordWeight(u.text))
+    const total = weights.reduce((a, b) => a + b, 0)
+    // 90ms floor when feasible; rapid delivery compresses proportionally.
+    // Per-word mass is bounded to prevent one spelling swallowing the phrase.
+    const span = Math.min(line.endMs - line.startMs, Math.max(1200, units.length * 720))
+    if (span < units.length) return line // No positive integer intervals exist.
+    const floor = Math.min(90, span / units.length)
+    const remaining = span - floor * units.length
+    let cursor = line.startMs
+    const words = units.map((unit, i) => {
+      const startMs = Math.round(cursor)
+      cursor += Math.min(1400, floor + remaining * weights[i]! / total)
+      return { text: unit.text, startMs, endMs: Math.round(cursor), timingOrigin: 'estimated' as const }
+    })
+    changed = true
+    return { ...line, words }
+  })
+  if (!changed) return result
+  const source = lines.some(line => line.words?.some(word => word.timingOrigin !== 'estimated'))
+  return { ...result, lines, quality: source ? 'word' : 'estimated',
+    message: source ? 'Mixed timing: source word spans plus estimated words on line-only cues.'
+      : 'Estimated words from synchronized lines; not provider word synchronization. Turn off in Player settings.' }
+}
+
+/** Content-free coverage for diagnostics/UI; a document-wide "word" flag does
+ * not imply every line/word is synchronized. Timing remains per source span.
+ */
+const coverageCache = new WeakMap<LyricsResult, { sourceWordSpans: number; estimatedWords: number; lineOnlyLines: number; partialLines: number }>()
+export function timingCoverage(result: LyricsResult) {
+  const cached = coverageCache.get(result)
+  if (cached) return cached
+  const coverage = { sourceWordSpans: 0, estimatedWords: 0, lineOnlyLines: 0, partialLines: 0 }
+  coverageCache.set(result, coverage)
+  if (!['word','line','estimated'].includes(result.quality)) return coverage
+  for (const line of result.lines) {
+    const units = segmentWords(line.text)
+    let cursor = 0
+    const spans = (line.words ?? []).flatMap(word => {
+      const text = word.text.trim()
+      const from = text ? line.text.indexOf(text, cursor) : -1
+      if (from < 0) return []
+      const to = from + text.length
+      cursor = to
+      if (word.timingOrigin === 'estimated') coverage.estimatedWords++
+      else if (segmentWords(text).length === 1) coverage.sourceWordSpans++
+      else return []
+      return [{from,to}]
+    })
+    const covered = units.filter(unit => spans.some(span => span.from < unit.to && span.to > unit.from)).length
+    if (!covered) coverage.lineOnlyLines++
+    else if (covered < units.length) coverage.partialLines++
   }
+  return coverage
 }

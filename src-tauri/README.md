@@ -1,5 +1,9 @@
 # Eonara native host
 
+Animation display identities follow [`STYLE_IDENTITY.md`](../docs/STYLE_IDENTITY.md).
+The Windows host, generic tray actions, serialized settings and stable style IDs
+are unchanged by the identity edition.
+
 Tauri 2 serves the Vite renderer at `http://localhost:5173` in dev and bundles `../dist` for a production build. The hidden overlay opens the same renderer at `index.html?overlay=1` and does **not** show on initial launch. Settings and playback integration require the Tauri host; a standalone browser has no access to GSMTC.
 
 ## IPC contract

@@ -21,11 +21,14 @@ ALL_STYLES = [
     "fisheye",
     "visual",
     "fisheye-visual",
+    "ship-visual",
     "codestyle",
     "codestyle-visual",
+    "ink", "book-writing", "handwriting-pen",
     "branches",
     "web",
     "constellation",
+    "orbit-360",
     "message-thread",
     "payments",
     "map-journey",
@@ -342,7 +345,8 @@ def run_audit(args) -> dict:
         page.wait_for_function("window.__lyricFixture !== undefined")
         page.evaluate("() => window.__lyricFixture.waitFonts()")
 
-        for style_id in ALL_STYLES:
+        styles_list = page.evaluate("() => window.__lyricFixture.styles?.()") or ALL_STYLES
+        for style_id in styles_list:
             patch = {"styleId": style_id, "mode": "atmospheric", "bgTimeMs": 1200, "matchArt": True}
             page.evaluate("([t, p]) => window.__lyricFixture.renderAt(t, p)", [1000, patch])
             page.evaluate("() => new Promise(r => requestAnimationFrame(() => r()))")

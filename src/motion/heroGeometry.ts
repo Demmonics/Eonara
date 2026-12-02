@@ -135,6 +135,8 @@ export function packShip(words: readonly MeasuredWord[], measure: number, step: 
 
 export interface ShipWallInput {
   id: string
+  /** Stable registration key, independent of the bounded history window. */
+  registrationIndex?: number
   cueIndex: number
   wordIndex: number
   text: string
@@ -175,15 +177,12 @@ export function layoutShipWall(
       const minClear = (prev.size * .58 + item.size * .58) * 1.12
       cursorY -= Math.max(step * .92, minClear)
     }
-    const baseLane = WALL_STAGGER[i % WALL_STAGGER.length] * (flip ? -1 : 1)
-    // Keep one connected wall: wider stages must not fling adjacent short
-    // words to unrelated horizontal islands. Express registration in baseline
-    // units as well as the available measure.
+    const baseLane = WALL_STAGGER[(item.registrationIndex ?? i) % WALL_STAGGER.length] * (flip ? -1 : 1)
     const registration = Math.min(measure * staggerSpread, step * 3.7)
     const rawX = baseLane * registration
     const limit = Math.max(0, maxHalf - item.width * .56)
     let x = clamp(rawX, -limit, limit)
-    if (i > 0 && limit > step * .35 && Math.abs(x - nodes[i - 1].x) < step * .32) {
+    if (item.registrationIndex === undefined && i > 0 && limit > step * .35 && Math.abs(x - nodes[i - 1].x) < step * .32) {
       const direction = nodes[i - 1].x >= 0 ? -1 : 1
       x = clamp(nodes[i - 1].x + direction * step * .52, -limit, limit)
     }
@@ -198,15 +197,16 @@ const railPlans = new WeakMap<readonly ShipWallNode[], ShipRailPlan>()
 /**
  * Evaluate the continuous upward wall rail over revealed words using
  * velocity-matched channel segments so rapid cues never snap or reverse.
+ * Returns both world Y position and instantaneous upward velocity (px/ms).
  */
-export function evalShipRail(
+export function evalShipRailSample(
   nodes: readonly ShipWallNode[],
   timeMs: number,
   speed: number,
   quiet: boolean,
   anchorY: number,
-): number {
-  if (!nodes.length) return anchorY
+): { y: number; vy: number } {
+  if (!nodes.length) return { y: anchorY, vy: 0 }
   let active = 0
   for (let i = 0; i < nodes.length; i++) {
     if (nodes[i].revealMs <= timeMs) active = i
@@ -217,14 +217,25 @@ export function evalShipRail(
     const targets = nodes.map((node, idx) => anchorY - node.y + node.size * (idx === 0 ? .12 : idx === 1 ? -.34 : -.52))
     const segments = nodes.slice(1).map((node, idx): ChannelSegment => {
       const gap = Math.max(60, node.revealMs - nodes[idx].revealMs)
-      const durationMs = clamp(Math.min(340 / speed, gap * .85), 140 / speed, 360 / speed)
-      return {startMs:node.revealMs, durationMs, target:targets[idx + 1], ease:'smooth'}
+      const durationMs = clamp(Math.min(235 / speed, gap * .78), 95 / speed, 250 / speed)
+      return { startMs: node.revealMs, durationMs, target: targets[idx + 1], ease: 'impulse' }
     })
-    plan = {speed, anchor:anchorY, initial:targets[0], targets, segments}
+    plan = { speed, anchor: anchorY, initial: targets[0], targets, segments }
     railPlans.set(nodes, plan)
   }
-  if (quiet) return plan.targets[active]
-  return evalChannel(plan.initial, plan.segments, timeMs).value
+  if (quiet) return { y: plan.targets[active], vy: 0 }
+  const sample = evalChannel(plan.initial, plan.segments, timeMs)
+  return { y: sample.value, vy: sample.velocity }
+}
+
+export function evalShipRail(
+  nodes: readonly ShipWallNode[],
+  timeMs: number,
+  speed: number,
+  quiet: boolean,
+  anchorY: number,
+): number {
+  return evalShipRailSample(nodes, timeMs, speed, quiet, anchorY).y
 }
 
 export interface ShipFocus { x: number; y: number }
@@ -274,7 +285,7 @@ export function lensPoint(field: LensField, x: number, y: number): readonly [num
 // Bounded cylindrical projection giving stronger vertical compression and subtle baseline curvature off-center.
 const CYL_K = .74
 const CYL_L = .44
-const CYL_A = .24
+const CYL_A = .32
 const CYL_B = .016
 
 export const cylindricalLensGLSL = `
@@ -283,13 +294,14 @@ export const cylindricalLensGLSL = `
   float cvExt = (cp.y - cv) * .32;
   float cu2 = (cp.x * cp.x) / (1. + .22 * cp.x * cp.x);
   float cDen = 1. + ${num3(CYL_L)} * (1. - cos(${num3(CYL_K)} * cv));
-  float cSv = max(.34, 1. - ${num3(CYL_A)} * cv * cv);
+  float cSv = 1. / (1. + ${num3(CYL_A)} * cv * cv);
   vec2 cw = vec2(
     cp.x * cSv / cDen,
     sin(${num3(CYL_K)} * cv) / (${num3(CYL_K)} * cDen) + ${num3(CYL_B)} * cu2 * cv + cvExt
   );
   world.xy = uLensOrigin + mix(cp, cw, uLens.z) * uLens.xy;
 `
+
 
 export function cylindricalLensPoint(field: LensField, x: number, y: number): readonly [number, number] {
   const [rx, ry, strength, ox, oy] = field
@@ -301,10 +313,117 @@ export function cylindricalLensPoint(field: LensField, x: number, y: number): re
   const cvExt = (v - cv) * .32
   const cu2 = (u * u) / (1 + .22 * u * u)
   const denom = 1 + CYL_L * (1 - Math.cos(CYL_K * cv))
-  const sv = Math.max(.34, 1 - CYL_A * cv * cv)
+  const sv = 1 / (1 + CYL_A * cv * cv)
   const wx = (u * sv) / denom
   const wy = Math.sin(CYL_K * cv) / (CYL_K * denom) + CYL_B * cu2 * cv + cvExt
   return [ox + mix(u, wx, strength) * sx, oy + mix(v, wy, strength) * sy]
+}
+
+// Anisotropic panoramic dome projection: separates horizontal barrel sweep from
+// vertical card trapezoid pinch (bot/top width >= 0.96, convex arch, positive Jacobian).
+// Preserved for Parallax Illustrated (fisheye-visual) without alteration.
+const PANO_CX = .28
+const PANO_PINCH = .04
+const PANO_ARCH = -.075
+const PANO_BOOST = .22
+
+export const domeLensGLSL = `
+  vec2 dp = (world.xy - uLensOrigin) / max(uLens.xy, vec2(1.));
+  float dr2 = dot(dp, dp);
+  float dx2 = dp.x * dp.x;
+  float dy2 = min(2., dp.y * dp.y);
+  float xCyl = dp.x * (1. + ${num3(PANO_CX)} / (1. + .55 * dx2) - ${num3(PANO_PINCH * .25)} * dy2);
+  float sgnY = dp.y * inversesqrt(dy2 + .0064);
+  float yArc = dp.y + ${num3(PANO_ARCH)} * sgnY * (dx2 / (1. + .30 * dx2)) * (.35 + .65 * min(1., abs(dp.y)));
+  float dMag = 1. + ${num3(PANO_BOOST)} * exp(-1.25 * dr2);
+  vec2 dw = vec2(xCyl, yArc) * dMag;
+  world.xy = uLensOrigin + mix(dp, dw, clamp(uLens.z, 0., 1.25)) * uLens.xy;
+`
+
+
+export function domeLensPoint(field: LensField, x: number, y: number): readonly [number, number] {
+  const [rx, ry, strength, ox, oy] = field
+  if (strength <= 0) return [x, y]
+  const sx = Math.max(1, rx), sy = Math.max(1, ry)
+  const u = (x - ox) / sx
+  const v = (y - oy) / sy
+  const r2 = u * u + v * v
+  const u2 = u * u
+  const v2 = Math.min(2, v * v)
+  const xCyl = u * (1 + PANO_CX / (1 + .55 * u2) - PANO_PINCH * .25 * v2)
+  const sgnY = v / Math.sqrt(v2 + .0064)
+  const yArc = v + PANO_ARCH * sgnY * (u2 / (1 + .30 * u2)) * (.35 + .65 * Math.min(1, Math.abs(v)))
+  const dMag = 1 + PANO_BOOST * Math.exp(-1.25 * r2)
+  const s = clamp(strength, 0, 1.25)
+  return [ox + mix(u, xCyl * dMag, s) * sx, oy + mix(v, yArc * dMag, s) * sy]
+}
+
+export interface ParallaxLensParams {
+  readonly hCurve: number
+  readonly vCurve: number
+  readonly focalExp: number
+  readonly periphComp: number
+}
+
+export const defaultParallaxLensParams: ParallaxLensParams = Object.freeze({
+  hCurve: .56,
+  vCurve: .40,
+  focalExp: .30,
+  periphComp: .22,
+})
+
+// Continuous convex optical lens projection for Parallax (fisheye):
+// produces authentic center focal swell, visible baseline/card horizon arch,
+// vertical peripheral compression, and guaranteed positive Jacobian everywhere.
+export const parallaxLensGLSL = `
+  vec2 dp = (world.xy - uLensOrigin) / max(uLens.xy, vec2(1.));
+  float dx2 = min(3.5, dp.x * dp.x);
+  float dy2 = min(2.5, dp.y * dp.y);
+  float dr2 = dx2 + dy2;
+  float hCurve = clamp(uLensParams.x, 0., 1.2);
+  float vCurve = clamp(uLensParams.y, 0., 1.2);
+  float focalExp = clamp(uLensParams.z, 0., 0.85);
+  float periphComp = clamp(uLensParams.w, 0., 0.70);
+  float kx = 1. + focalExp / (1. + .58 * dx2 + .36 * dy2)
+           - (periphComp * .44) * (dx2 / (1. + .82 * dx2))
+           - (hCurve * .075) * (dy2 / (1. + .85 * dy2));
+  float vComp = dp.y / (1. + vCurve * .36 * dy2);
+  float archSag = hCurve * .315 * (dx2 / (1. + .36 * dx2)) / (1. + .14 * dy2);
+  float yBulge = dp.y * (1. + focalExp * .52 * exp(-.92 * dr2) - vCurve * .16 * (dx2 / (1. + .52 * dx2)));
+  float wy = mix(vComp, yBulge, .62) - archSag;
+  float wx = dp.x * kx;
+  world.xy = uLensOrigin + mix(dp, vec2(wx, wy), clamp(uLens.z, 0., 1.35)) * uLens.xy;
+`
+
+export function parallaxLensPoint(
+  field: LensField,
+  x: number,
+  y: number,
+  params: ParallaxLensParams = defaultParallaxLensParams,
+): readonly [number, number] {
+  const [rx, ry, strength, ox, oy] = field
+  if (strength <= 0) return [x, y]
+  const sx = Math.max(1, rx), sy = Math.max(1, ry)
+  const u = (x - ox) / sx
+  const v = (y - oy) / sy
+  const dx2 = Math.min(3.5, u * u)
+  const dy2 = Math.min(2.5, v * v)
+  const dr2 = dx2 + dy2
+  const hc = clamp(params.hCurve, 0, 1.2)
+  const vc = clamp(params.vCurve, 0, 1.2)
+  const fe = clamp(params.focalExp, 0, .85)
+  const pc = clamp(params.periphComp, 0, .70)
+
+  const kx = 1 + fe / (1 + .58 * dx2 + .36 * dy2)
+    - (pc * .44) * (dx2 / (1 + .82 * dx2))
+    - (hc * .075) * (dy2 / (1 + .85 * dy2))
+  const vComp = v / (1 + vc * .36 * dy2)
+  const archSag = hc * .315 * (dx2 / (1 + .36 * dx2)) / (1 + .14 * dy2)
+  const yBulge = v * (1 + fe * .52 * Math.exp(-.92 * dr2) - vc * .16 * (dx2 / (1 + .52 * dx2)))
+  const wy = mix(vComp, yBulge, .62) - archSag
+  const wx = u * kx
+  const s = clamp(strength, 0, 1.35)
+  return [ox + mix(u, wx, s) * sx, oy + mix(v, wy, s) * sy]
 }
 
 function rollTo(time: number, onset: number, before: number, after: number, speed: number) {
@@ -323,4 +442,85 @@ export function lensRail(time: number, current: number, previous: number | undef
   }
   if (previous !== undefined && previous < current) return rollTo(time, current, previous, next ?? Infinity, speed) - 1
   return 0
+}
+
+/**
+ * Evaluate continuous optical focus coordinate and roll velocity across a
+ * reveal chain of tokens. Each revealed word starts just below center (-1 slot
+ * from predecessor) with zero position jump at onset, then rolls smoothly into
+ * center focus (0) over ~140-230ms with C1 velocity-matched Hermite interruptions.
+ */
+export function evalLensScroll(
+  starts: readonly number[],
+  timeMs: number,
+  speed: number,
+  quiet: boolean,
+): { slot: number; velocity: number } {
+  if (!starts.length) return { slot: 0, velocity: 0 }
+  if (quiet) {
+    let idx = 0
+    for (let i = 1; i < starts.length; i++) {
+      if (starts[i] <= timeMs) idx = i
+      else break
+    }
+    return { slot: idx, velocity: 0 }
+  }
+  const segments: ChannelSegment[] = []
+  for (let i = 1; i < starts.length; i++) {
+    const nextStart = starts[i + 1] ?? (starts[i] + 500)
+    const dwell = Math.max(60, nextStart - starts[i])
+    const durationMs = clamp(Math.min(230 / speed, dwell * .78), 85 / speed, 245 / speed)
+    segments.push({ startMs: starts[i], durationMs, target: i, ease: 'impulse' })
+  }
+  const sample = evalChannel(0, segments, timeMs)
+  return { slot: sample.value, velocity: sample.velocity }
+}
+
+/** Parametric open-codex spine gutter valley + page belly crown (symmetrical wrt u in [-1, 1]). */
+export function bookSpineZ(u: number, gutterH: number, archH: number): number {
+  const uc = clamp(u, -1, 1)
+  return -gutterH * Math.exp(-14 * uc * uc) + archH * Math.sin(Math.PI * Math.abs(uc))
+}
+
+/** Derivative dz/du of open-codex surface profile with smoothed spine transition. */
+export function bookSpineSlope(u: number, gutterH: number, archH: number): number {
+  const uc = clamp(u, -1, 1)
+  const sgn = uc / Math.sqrt(uc * uc + 0.00018)
+  return 28 * gutterH * uc * Math.exp(-14 * uc * uc) + archH * Math.PI * Math.cos(Math.PI * Math.abs(uc)) * sgn
+}
+
+/** Inextensible conical/cylindrical page-turn arc sample along distance sNorm in [0, 1] from spine. */
+export function bookCurlSample(
+  sNorm: number,
+  pageW: number,
+  vSigned: number,
+  progress: number,
+  flipDir: 1 | -1,
+  gutterH: number,
+  archH: number,
+): { x: number; z: number; phi: number } {
+  const sn = clamp(sNorm, 0, 1)
+  const p = clamp(progress, 0, 1)
+  const s = sn * pageW
+  const sinP = Math.sin(Math.PI * p)
+  const theta0 = p * Math.PI + 0.16 * sinP * vSigned
+  const bend = -0.68 * sinP
+  const phi = theta0 + bend * sn
+  let xPx: number
+  let zPx: number
+  if (Math.abs(bend) < 0.001) {
+    xPx = s * Math.cos(theta0)
+    zPx = s * Math.sin(theta0)
+  } else {
+    const kappa = bend / Math.max(1, pageW)
+    xPx = (Math.sin(phi) - Math.sin(theta0)) / kappa
+    zPx = (Math.cos(theta0) - Math.cos(phi)) / kappa
+  }
+  const restArch = archH * Math.sin(Math.PI * sn) * (1 - sinP)
+  const spineDepth = (-gutterH * (1 - sn)) * (1 - sinP)
+  return {
+    x: flipDir * xPx,
+    z: spineDepth + restArch + zPx + 3,
+    phi,
+  }
 }

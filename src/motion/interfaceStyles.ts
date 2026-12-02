@@ -1,37 +1,90 @@
-import { Frame, ellipse, lift } from './frame'
+import { Frame, lift } from './frame'
 import { mono, type Face } from './text'
-import { clamp, hash, mix, rand, settle, smooth, type Cue, type Token } from './timeline'
-import type { GlyphPaint, Point } from './painter'
+import { clamp, mix, settle, smooth, type Cue, type Token } from './timeline'
+import type { GlyphPaint } from './painter'
+import { cueTravel, drawCity } from './cartography'
+import { cardImpulse } from './impulse'
+import {
+  defaultEchoesParams,
+  echoesColors,
+  echoesMotion,
+  resolveEchoesParams,
+  type EchoesConversationPattern,
+  type EchoesMapAttachmentMode,
+  type EchoesPalette,
+  type EchoesParams,
+} from './echoesConfig'
+import { notificationVariant, paymentVariant } from './interfaceVariants'
+import { resolveVariant } from './sceneVariants'
+import { echoesBubble, echoesEvents, echoesHistory, echoesOutline, echoesShutter, echoesWord } from './echoesEvents'
 
-const speakerSides = new WeakMap<readonly Cue[], readonly boolean[]>()
-function speakerSide(cues: readonly Cue[], index: number): boolean {
-  const cached = speakerSides.get(cues)
-  if (cached) return cached[index] ?? false
-  const sides: boolean[] = []
-  let outgoing = false
-  let turnIndex = 0
-  let runLen = 0
-  for (let i = 0; i < cues.length; i++) {
-    if (i === 0) {
-      outgoing = false
-      runLen = 1
-      sides.push(outgoing)
-      continue
-    }
-    const prev = cues[i - 1]
-    const curr = cues[i]
-    const gap = curr.startMs - prev.endMs
-    const targetRun = turnIndex === 0 ? 1 : 2
-    if (gap > 1600 || runLen >= targetRun) {
-      outgoing = !outgoing
-      turnIndex++
-      runLen = 1
-    } else {
-      runLen++
-    }
-    sides.push(outgoing)
+const speakerSides = new WeakMap<readonly Cue[], Map<EchoesConversationPattern, readonly boolean[]>>()
+function speakerSide(
+  cues: readonly Cue[],
+  index: number,
+  pattern: EchoesConversationPattern = 'rapid-alternating',
+): boolean {
+  let byPattern = speakerSides.get(cues)
+  if (!byPattern) {
+    byPattern = new Map()
+    speakerSides.set(cues, byPattern)
   }
-  speakerSides.set(cues, sides)
+  const cached = byPattern.get(pattern)
+  if (cached) return cached[index] ?? false
+
+  const sides: boolean[] = []
+  if (pattern === 'rapid-alternating') {
+    for (let i = 0; i < cues.length; i++) sides.push(i % 2 === 1)
+  } else if (pattern === 'single-speaker') {
+    for (let i = 0; i < cues.length; i++) sides.push(true)
+  } else if (pattern === 'auto') {
+    let outgoing = false
+    let runLen = 0
+    for (let i = 0; i < cues.length; i++) {
+      if (i === 0) {
+        outgoing = false
+        runLen = 1
+      } else {
+        const prev = cues[i - 1]
+        const curr = cues[i]
+        const gap = curr.startMs - prev.endMs
+        const continuesThought = gap <= 900 && !/[.!?…]$/.test(prev.text.trim())
+        if (!continuesThought || runLen >= 2) {
+          outgoing = !outgoing
+          runLen = 1
+        } else {
+          runLen++
+        }
+      }
+      sides.push(outgoing)
+    }
+  } else {
+    // 'grouped'
+    let outgoing = false
+    let turnIndex = 0
+    let runLen = 0
+    for (let i = 0; i < cues.length; i++) {
+      if (i === 0) {
+        outgoing = false
+        runLen = 1
+        sides.push(outgoing)
+        continue
+      }
+      const prev = cues[i - 1]
+      const curr = cues[i]
+      const gap = curr.startMs - prev.endMs
+      const targetRun = turnIndex === 0 ? 1 : 2
+      if (gap > 1600 || runLen >= targetRun) {
+        outgoing = !outgoing
+        turnIndex++
+        runLen = 1
+      } else {
+        runLen++
+      }
+      sides.push(outgoing)
+    }
+  }
+  byPattern.set(pattern, sides)
   return sides[index] ?? false
 }
 
@@ -48,15 +101,31 @@ export type MapAttachmentKind = 'route' | 'radar'
  * Determine whether a message-thread cue carries an optional procedural map card.
  * Triggered on spatial/navigation phrases in multi-cue non-overlay playback (e.g. Demo cues 0 and 4).
  */
-export function mapAttachmentKind(cue: Cue, cues: readonly Cue[], w: number, overlay: boolean): MapAttachmentKind | undefined {
-  if (overlay || w < 500 || cues.length < 4 || cue.rtl || cue.mixed || !cue.timed) return undefined
+export function mapAttachmentKind(
+  cue: Cue,
+  cues: readonly Cue[],
+  w: number,
+  overlay: boolean,
+  mode: EchoesMapAttachmentMode = 'contextual',
+): MapAttachmentKind | undefined {
+  if (overlay || mode === 'off' || w < 420 || cue.rtl || cue.mixed) return undefined
+  const minCues = mode === 'frequent' ? 3 : 4
+  if (cues.length < minCues) return undefined
   const t = cue.text.toLowerCase()
-  if (t.includes('trace a line') || t.includes('beacon') || t.includes('radar')) return 'radar'
-  if (t.includes('blue hours') || t.includes('harbor district') || t.includes('crescent bay')) return 'route'
+  if (/\b(trace a line|beacon|radar|signal|echo)\b/u.test(t)) return 'radar'
+  if (/\b(blue hours|harbor district|crescent bay|route|road|street|journey|home|raaste|rasta|safar|ghar)\b/u.test(t)
+    || /रास्त|सफ़र|सफर|घर|道|帰/u.test(t)) return 'route'
+  if (mode === 'frequent') {
+    const richMatch = /\b(city|streetlights?|avenue|corner|harbor|sky|moon|walk|stairs|drive|map|way|door|clock|morning)\b/u.test(t)
+    if (!richMatch) return undefined
+    const prev = cue.index > 0 ? cues[cue.index - 1] : undefined
+    if (prev && mapAttachmentKind(prev, cues, w, overlay, mode)) return undefined
+    return cue.index % 2 === 0 ? 'route' : 'radar'
+  }
   return undefined
 }
 
-function drawRowWords(
+export function drawRowWords(
   f: Frame,
   cue: Cue,
   row: ReturnType<Frame['rows']>[number],
@@ -112,7 +181,7 @@ function drawRowWords(
 
   for (const piece of pieces) {
     const tok = piece.tok
-    if (!f.quiet && tok && f.time < tok.startMs) continue
+    if (tok && f.time < tok.startMs) continue
     const trimmed = piece.text.trim()
     if (!trimmed) continue
     const leadSpaces = piece.text.indexOf(trimmed)
@@ -136,6 +205,134 @@ function drawRowWords(
   }
 }
 
+function drawEchoesRowWords(
+  f: Frame,
+  cue: Cue,
+  row: ReturnType<Frame['rows']>[number],
+  tx: number,
+  yy: number,
+  size: number,
+  face: Face,
+  pivotX: number,
+  pivotY: number,
+  angle: number,
+  clip: readonly [number, number],
+  activeFade: number,
+  color: string,
+  rowBlurY: number,
+  activeRowSoft: number,
+  cfg: EchoesParams = defaultEchoesParams,
+) {
+  const { p } = f
+  const rowLeft = tx - row.width * .5
+  const pieces: { text: string; from: number; to: number; tok?: Token }[] = []
+
+  let cursor = row.from
+  for (const tok of cue.tokens) {
+    if (tok.to <= row.from || tok.from >= row.to) continue
+    const a = clamp(tok.from, row.from, row.to)
+    let b = clamp(tok.to, row.from, row.to)
+    while (b < row.to && !/\s/.test(row.text[b - row.from]) && (!cue.tokens.some(nt => nt !== tok && nt.from <= b && nt.to > b))) {
+      b++
+    }
+    if (a > cursor) {
+      const gapStr = row.text.slice(cursor - row.from, a - row.from)
+      if (gapStr.trim()) {
+        const prevTok = pieces.at(-1)?.tok
+        pieces.push({ text: gapStr, from: cursor, to: a, tok: prevTok })
+      }
+    }
+    if (b > a) {
+      pieces.push({ text: row.text.slice(a - row.from, b - row.from), from: a, to: b, tok })
+    }
+    cursor = Math.max(cursor, b)
+  }
+  if (cursor < row.to) {
+    const rest = row.text.slice(cursor - row.from, row.to - row.from)
+    if (rest.trim()) pieces.push({ text: rest, from: cursor, to: row.to, tok: pieces.at(-1)?.tok })
+  }
+
+  if (!pieces.length) {
+    const run = f.atlas.get(row.text, size, face, f.dpr)
+    const [rx, ry] = rotPoint(tx, yy, pivotX, pivotY, angle)
+    p.glyph(run, rx, ry, color, { opacity: activeFade, clip, angle, softness: activeRowSoft, blurY: rowBlurY })
+    return
+  }
+
+  for (const piece of pieces) {
+    const tok = piece.tok
+    if (tok && f.time < tok.startMs) continue
+    const trimmed = piece.text.trim()
+    if (!trimmed) continue
+    const leadSpaces = piece.text.indexOf(trimmed)
+    const charOffset = (piece.from - row.from) + Math.max(0, leadSpaces)
+    const prefixW = charOffset > 0 ? f.atlas.width(row.text.slice(0, charOffset), size, face) : 0
+    const wordRun = f.atlas.get(trimmed, size, face, f.dpr)
+    const word = echoesWord(tok ? (f.time - tok.startMs) * f.speed : 1e9, cfg, f.quiet)
+    const wordOpacity = word.opacity
+    const wordDrop = word.yEm * f.motion * size
+    const wordScale = mix(1, word.scale, Math.min(1, f.motion))
+    const baseWx = rowLeft + prefixW + wordRun.advance * .5
+    const baseWy = yy + wordDrop
+    const [wx, wy] = rotPoint(baseWx, baseWy, pivotX, pivotY, angle)
+    const wordBlur = f.quiet || f.low ? 0 : rowBlurY
+    const entrySoft = f.quiet || f.low ? 0 : word.softness
+    const shutter = echoesShutter(f.motionBlur,cfg) * f.motion
+    const age = tok ? (f.time-tok.startMs)*f.speed : 1e9
+    const before = echoesWord(age-f.speed,cfg,f.quiet)
+    const after = echoesWord(age+f.speed,cfg,f.quiet)
+    p.glyph(wordRun, wx, wy, color, {
+      opacity: activeFade * wordOpacity,
+      scale: wordScale,
+      clip,
+      angle,
+      softness: Math.max(activeRowSoft, entrySoft),
+      blurY: wordBlur,
+      blur: [0,(after.yEm-before.yEm)*.5*size*f.motion*shutter],
+      blurGrowth: (after.scale-before.scale)*.5/Math.max(.2,wordScale)*shutter,
+    })
+  }
+}
+
+function drawCompletionOutline(
+  p: Frame['p'],
+  x: number,
+  py: number,
+  width: number,
+  drawH: number,
+  radius: number,
+  angle: number,
+  clip: readonly [number, number],
+  sweepBlur: number,
+  fade: number,
+  compAge: number,
+  sizeRatio: number,
+  ringColor: string,
+  cfg: EchoesParams,
+  motion: number,
+  tailSide = 0,
+  tailW = 0,
+  tailH = 0,
+) {
+  if (compAge < 0 || !cfg.arrivalOutlineEnabled || motion <= 0 || cfg.outlineIntensity <= 0) return
+  const echo = echoesOutline(compAge, cfg)
+  const outExpand = echo.expansion * sizeRatio
+  const outAlpha = fade * echo.opacity * motion
+  if (outAlpha <= 0) return
+  const margin = tailSide ? Math.max(tailW, tailH) * .65 : 0
+  p.card(x, py, width + (outExpand + margin) * 2, drawH + (outExpand + margin) * 2, ringColor, {
+    opacity: outAlpha,
+    clip,
+    angle,
+    accent: ringColor,
+    border: cfg.outlineStrokePx * sizeRatio * cfg.outlineIntensity,
+    fill: 0,
+    radius: tailSide ? radius : radius + outExpand,
+    contour: tailSide ? [tailSide, tailW, tailH, outExpand, width + 3, drawH + 3] : undefined,
+    blurY: sweepBlur * .45,
+  })
+}
+
 function drawMapAttachmentCard(
   f: Frame,
   kind: MapAttachmentKind,
@@ -149,175 +346,161 @@ function drawMapAttachmentCard(
   padX: number,
   size: number,
   subSize: number,
+  sizeRatio: number,
   angle: number,
   fade: number,
   pulse: number,
+  compAge: number,
   sweepBlur: number,
   activeRowSoft: number,
   clip: readonly [number, number],
   active: boolean,
+  captionFace: Face,
+  subFace: Face,
+  cfg: EchoesParams,
+  pal: EchoesPalette,
 ) {
   const { p } = f
-  const radius = Math.min(height * .24, 15 * f.unit + 2)
+  const radius = Math.min(height * .24, 20 * sizeRatio + 2)
   const cardTop = py + height * .5
   const cardBot = py - height * .5
   const paneCenterY = cardTop - mapH * .5
   const capH = height - mapH
   const capCenterY = cardBot + capH * .5
-  const innerClip: readonly [number, number] = [Math.max(clip[0], cardBot + 2 * f.unit), Math.min(clip[1], cardTop - 2 * f.unit)]
-  const paneClip: readonly [number, number] = [Math.max(clip[0], cardTop - mapH + 1), Math.min(clip[1], cardTop - 1)]
+  // Card-local geometry already bounds map/caption ink. World-space inner clips
+  // would cut them off when the shared birth transform scales/translates them.
+  const innerClip = clip
+  const paneClip = clip
+  const fillMult = clamp(cfg.bubbleOpacity, .6, 1)
+  const hiMult = clamp(cfg.highlightIntensity, 0, 1.2)
 
-  // Drop shadow + rounded dark container with crisp transient pale rim pulse
+  // Drop shadow + expanding completion outline + rounded dark container harmonized with album palette
   const [sx, sy] = rotPoint(x, py - 5 * f.unit, x, py, angle)
   p.card(sx, sy, width + 6 * f.unit, height + 5 * f.unit, '#080b14', {
     opacity: fade * .26, clip, angle, radius: radius + 2, blurY: sweepBlur,
   })
-  const rimAccent = active ? (pulse > .08 ? '#dbe6fa' : '#4a556e') : '#384158'
-  const rimBorder = active ? mix(.9, 2.0, pulse * f.motion) : .75
-  p.card(x, py, width, height, '#1e222d', {
-    opacity: fade, clip, angle, accent: rimAccent, border: rimBorder, radius, sheen: .42, fill: .97, blurY: sweepBlur,
-  })
-  if (active && pulse > .04 && f.motion > 0) {
-    p.card(x, py, width + 3 * f.unit, height + 3 * f.unit, '#000000', {
-      opacity: fade * pulse * .65, clip, angle, accent: '#e8effc', border: 1.5, fill: 0, radius: radius + 1.5,
-    })
-  }
+  drawCompletionOutline(p, x, py, width, height, radius, angle, clip, sweepBlur, fade, compAge, sizeRatio, pal.mapCardRim, cfg, f.motion)
 
-  // Cartographic map upper canvas + caption matte separation (within paneClip)
+  const rimAccent = active ? (pulse > .08 ? pal.mapCardRim : pal.mapCardAccent) : pal.mapCardAccent
+  const rimBorder = (active ? mix(.85, 1.45, pulse * f.motion) : .72) + hiMult * .24
+  p.card(x, py, width, height, pal.mapCardBg, {
+    opacity: fade, clip, angle, accent: rimAccent, border: rimBorder, radius,
+    sheen: .38 + hiMult * .28, fill: .97 * fillMult, blurY: sweepBlur,
+  })
+
+  // One GPU cartographic surface: base, route and pins share the rotated clip.
   if (paneClip[1] > paneClip[0] + 4) {
     const [mpx, mpy] = rotPoint(x, paneCenterY, x, py, angle)
-    p.card(mpx, mpy, width - 3 * f.unit, mapH - 2 * f.unit, '#1a2b4d', {
-      opacity: fade, clip: paneClip, angle, radius: Math.max(4, radius - 2), fill: .98, blurY: sweepBlur * .8,
-    })
-
-    const mapLeft = x - width * .48, mapRight = x + width * .48
-    const mapBot = paneCenterY - mapH * .48, mapTop = paneCenterY + mapH * .48
-    const toScreen = (u: number, v: number): Point => rotPoint(mix(mapLeft, mapRight, u), mix(mapBot, mapTop, v), x, py, angle)
-    const mapSeed = hash(cue.text)
-
-    // Coastal bay channel & organic shoreline
-    const bayBand: Point[] = Array.from({ length: 14 }, (_, k) => {
-      const u = k / 13
-      const v = kind === 'radar'
-        ? .26 + .18 * Math.sin(u * 4.4 + .6)
-        : .64 - .22 * u + .12 * Math.sin(u * 5.2)
-      return toScreen(u, v)
-    })
-    p.path(bayBand, '#112546', Math.max(10, mapH * .24), { clip: paneClip, opacity: fade * .82 })
-    p.path(bayBand, '#395a8c', 1.2, { clip: paneClip, opacity: fade * .48 })
-
-    // Subtle urban block footprints (width capped <= 28 px so they never register as main message cards)
-    for (let b = 0; b < 6; b++) {
-      const bx = .12 + (b % 3) * .30 + (rand(mapSeed, b) - .5) * .08
-      const by = .20 + Math.floor(b / 3) * .48 + (rand(mapSeed, b + 11) - .5) * .10
-      const bw = Math.min(28, (14 + rand(mapSeed, b + 23) * 14) * f.unit)
-      const bh = Math.min(22, (10 + rand(mapSeed, b + 37) * 10) * f.unit)
-      const [bcx, bcy] = toScreen(bx, by)
-      p.card(bcx, bcy, bw, bh, '#233863', {
-        clip: paneClip, angle: angle + (rand(mapSeed, b + 5) - .5) * .25, radius: 2.5, opacity: fade * .36, fill: 1, border: 0,
-      })
-    }
-
-    // Two-tier street hierarchy (secondary lattice + curved primary avenue)
-    for (let g = 1; g <= 4; g++) {
-      const frac = g / 5
-      p.path([toScreen(frac - .06, 0), toScreen(frac + .09, 1)], '#435d88', .9, { clip: paneClip, opacity: fade * .32 })
-      p.path([toScreen(0, frac + .04), toScreen(1, frac - .07)], '#435d88', .9, { clip: paneClip, opacity: fade * .30 })
-    }
-    const arterial: Point[] = Array.from({ length: 10 }, (_, k) => {
-      const u = k / 9
-      return toScreen(u, .36 + .28 * Math.sin(u * 2.5 + .4))
-    })
-    p.path(arterial, '#5b7aa8', 1.75, { clip: paneClip, opacity: fade * .55 })
-
-    // Fictional micro street name pill (<= 22 px width, subtle opacity)
-    const roadTag = kind === 'radar' ? 'Beacon St' : 'Harbor Blvd'
-    const tagRun = f.atlas.get(roadTag, Math.max(7.5, 8.2 * f.unit), f.regular, f.dpr)
-    const [rtx, rty] = toScreen(kind === 'radar' ? .23 : .66, kind === 'radar' ? .72 : .24)
-    p.glyph(tagRun, rtx, rty, '#9db4db', { clip: paneClip, angle, opacity: fade * .62 })
-
-    if (kind === 'route') {
-      const rawRoute: Point[] = [
-        toScreen(.14, .28), toScreen(.30, .46), toScreen(.46, .42), toScreen(.62, .64), toScreen(.81, .70),
-      ]
-      const routeFrac = f.quiet ? 1 : clamp(smooth(f.advance(950, cue.startMs + 80)), .24, 1)
-      p.path(rawRoute, '#2a72eb', 4.6 * f.unit, { clip: paneClip, opacity: fade * .34 }, routeFrac)
-      p.path(rawRoute, '#56a0ff', 2.2 * f.unit, { clip: paneClip, opacity: fade * .96 }, routeFrac)
-      const [sxPt, syPt] = rawRoute[0]
-      const [exPt, eyPt] = rawRoute.at(-1)!
-      f.circle(sxPt, syPt, 3.6 * f.unit, '#eef5ff', { clip: paneClip, opacity: fade * .95 })
-      f.circle(sxPt, syPt, 1.9 * f.unit, '#2563eb', { clip: paneClip, opacity: fade })
-      f.circle(exPt, eyPt, 5.4 * f.unit, '#f35d5d', { clip: paneClip, opacity: fade * .36 })
-      f.circle(exPt, eyPt, 3.6 * f.unit, '#ffffff', { clip: paneClip, opacity: fade * .98 })
-      f.circle(exPt, eyPt, 2.0 * f.unit, '#ef4444', { clip: paneClip, opacity: fade })
-    } else {
-      const [rxPt, ryPt] = toScreen(.54, .54)
-      const sweepPhase = f.quiet ? .45 : ((f.time - cue.startMs) * .00075) % 1
-      const ringA = mix(.38, 1.0, sweepPhase)
-      const ringB = mix(.38, 1.0, (sweepPhase + .5) % 1)
-      const maxRadarR = mapH * .38
-      p.path(ellipse(maxRadarR * ringA, maxRadarR * ringA, 28, rxPt, ryPt), '#34d399', 1.25, {
-        clip: paneClip, opacity: fade * (1 - ringA) * .72,
-      })
-      p.path(ellipse(maxRadarR * ringB, maxRadarR * ringB, 28, rxPt, ryPt), '#60a5fa', 1.1, {
-        clip: paneClip, opacity: fade * (1 - ringB) * .58,
-      })
-      p.path(ellipse(maxRadarR * .62, maxRadarR * .62, 28, rxPt, ryPt), '#4ade80', 1.0, {
-        clip: paneClip, opacity: fade * .34,
-      })
-      f.circle(rxPt, ryPt, 6.2 * f.unit, '#34d399', { clip: paneClip, opacity: fade * .30 })
-      f.circle(rxPt, ryPt, 4.0 * f.unit, '#ffffff', { clip: paneClip, opacity: fade })
-      f.circle(rxPt, ryPt, 2.3 * f.unit, '#10b981', { clip: paneClip, opacity: fade })
-    }
+    const progress = active ? cueTravel(cue, f.time) : 1
+    drawCity(f, mpx, mpy, width - 3 * f.unit, mapH - 2 * f.unit, progress, true,
+      { opacity: fade, clip, angle, blurY: sweepBlur }, kind === 'radar', 1, cue.startMs)
   }
 
   // Divider & matte charcoal footer with progressive lyric caption + invented district subtitle
   const [dLeftX, dLeftY] = rotPoint(x - width * .49, cardTop - mapH, x, py, angle)
   const [dRightX, dRightY] = rotPoint(x + width * .49, cardTop - mapH, x, py, angle)
-  p.path([[dLeftX, dLeftY], [dRightX, dRightY]], '#3a4152', 1.0, { clip: innerClip, opacity: fade * .75 })
+  p.path([[dLeftX, dLeftY], [dRightX, dRightY]], pal.mapCardAccent, 1.0, { clip: innerClip, opacity: fade * .72 })
 
   const topRowY = capCenterY + capH * .5 - padX * .48 - size * .48
   rows.forEach((row, rIdx) => {
     const yy = topRowY - rIdx * size * 1.18
     const tx = x + (row.width - width) / 2 + padX
-    if (!active) {
-      const run = f.atlas.get(row.text, size, f.heavy, f.dpr)
+    if (!active || !cue.timed || cue.rtl || cue.mixed) {
+      const run = f.atlas.get(row.text, size, captionFace, f.dpr)
       const [rx, ry] = rotPoint(tx, yy, x, py, angle)
-      p.glyph(run, rx, ry, '#f2f5fb', { opacity: fade * .92, clip: innerClip, angle, softness: activeRowSoft, blurY: sweepBlur })
+      p.glyph(run, rx, ry, pal.incomingInk, { opacity: fade * .95, clip: innerClip, angle, softness: activeRowSoft, blurY: sweepBlur })
     } else {
-      drawRowWords(f, cue, row, tx, yy, size, f.heavy, x, py, angle, innerClip, fade, '#f6f8fd', sweepBlur, activeRowSoft)
+      drawEchoesRowWords(f, cue, row, tx, yy, size, captionFace, x, py, angle, innerClip, fade, pal.incomingInk, sweepBlur, activeRowSoft, cfg)
     }
   })
 
   const subText = kind === 'radar' ? 'Crescent Bay Ave' : 'Blue Harbor District'
-  const subRun = f.atlas.get(subText, subSize, f.regular, f.dpr)
+  const subRun = f.atlas.get(subText, subSize, subFace, f.dpr)
   const [subX, subY] = rotPoint(x + (subRun.advance - width) / 2 + padX, cardBot + subSize * .85 + 6 * f.unit, x, py, angle)
-  p.glyph(subRun, subX, subY, '#98a2b7', { opacity: fade * .84, clip: innerClip, angle, blurY: sweepBlur })
+  p.glyph(subRun, subX, subY, '#a6b1c8', { opacity: fade * .86, clip: innerClip, angle, blurY: sweepBlur })
+}
+
+function echoesTimestampLabel(f: Frame, cfg: EchoesParams): string | undefined {
+  if (cfg.timestampMode === 'off') return undefined
+  if (cfg.timestampMode === 'custom') return cfg.timestampHeader || 'Today'
+  if (cfg.timestampMode === 'playback') {
+    const totalSec = Math.floor(Math.max(0, f.time) / 1000)
+    const mm = String(Math.floor(totalSec / 60)).padStart(2, '0')
+    const ss = String(totalSec % 60).padStart(2, '0')
+    return `${mm}:${ss}`
+  }
+  const now = new Date()
+  const hh = String(now.getHours()).padStart(2, '0')
+  const mm = String(now.getMinutes()).padStart(2, '0')
+  return `Today ${hh}:${mm}`
 }
 
 export function thread(f: Frame) {
+  // A later authoritative first word does not produce an empty pre-roll card.
+  let visible = f.cue.index
+  while (visible >= 0 && echoesEvents(f.cues[visible]).birthMs > f.time) visible--
+  if (visible < 0) return
+  if (visible !== f.cue.index) f = new Frame(f.p, f.atlas, f.options, f.cues, f.cues[visible], f.time, 'message-thread')
   const { p } = f
   p.root.rotation.set(0, 0, 0)
   p.root.position.set(0, 0, 0)
 
-  const size = Math.min(f.em(27), f.h * .080)
-  const subSize = Math.max(10 * f.unit, size * .64)
-  const left = -f.lane * .40, right = f.lane * .44
-  const padX = 16 * f.unit, padY = 11 * f.unit
-  const withinGroupGap = Math.max(size * .34, 8 * f.unit)
-  const betweenGroupGap = Math.max(size * .76, 19 * f.unit)
-  const limit = Math.min(f.lane * .70, 450 * f.unit * Math.max(1, f.scale * .82))
-  const enter = f.quiet ? 1 : settle(f.advance(235))
-  const hist = Math.min(f.cue.index, 3)
-  const tallBias = mapAttachmentKind(f.cue, f.cues, f.w, f.overlay) ? Math.min(f.h * .085, 52 * f.unit) : 0
-  const ly = f.y - Math.min(hist * 18 * f.unit, f.h * .115) - tallBias
-  const clip = [f.y - f.h * .30, f.y + f.h * .38] as const
+  const cfg = resolveEchoesParams(f.options.echoes)
+  const pal = echoesColors(f.options, cfg)
+  const scaleMod = Math.max(.65, Math.min(1.6, f.scale))
+  // Viewport-aware text sizing: keeps desktop balanced and lifts readability in narrow split panes without altering >=760px geometry bounds
+  const narrowBoost = f.w < 680 ? clamp(720 / Math.max(360, f.w), 1, 1.46) : 1
+  const rawBase = Math.min(f.em(22.5) * narrowBoost, 26.8 * scaleMod, f.h * .066)
+  const size = rawBase * clamp(cfg.fontSizeScale, .80, 1.40)
+  const sizeRatio = size / 22.5
+  const subSize = Math.max(10.5 * sizeRatio, size * .64)
+
+  // Medium UI weight respects explicit fontWeight overrides and global weight dial while remaining readable
+  const bubbleFace: Face = f.options.fontWeight !== undefined
+    ? f.medium
+    : { css: f.medium.css, weight: Math.round(clamp(f.medium.weight + 70, 460, 740)) }
+  const mapFace: Face = f.options.fontWeight !== undefined
+    ? f.heavy
+    : { css: f.heavy.css, weight: Math.round(clamp(f.heavy.weight + 45, 510, 780)) }
+
+  // Compact centered conversation envelope (~28-49% desktop, responsive in narrow split panes)
+  const rawEnv = 504 * sizeRatio * (cfg.envelopeWidthRatio / .45) * (f.overlay ? .92 : 1)
+  const maxStageRatio = f.w < 680 ? .84 : .48
+  const envW = clamp(rawEnv, Math.min(f.lane * .84, 330 * sizeRatio), Math.min(f.lane * .84, f.w * maxStageRatio))
+  const left = -envW * .5, right = envW * .5
+  const padX = Math.max(size * .76, cfg.bubblePaddingX * sizeRatio)
+  const padY = Math.max(size * .42, cfg.bubblePaddingY * sizeRatio)
+  const withinGroupGap = Math.max(size * cfg.withinGroupGapEm, f.em(27) * .31, 7.2 * sizeRatio)
+  const betweenGroupGap = Math.max(size * cfg.betweenGroupGapEm, f.em(27) * .78, 19.5 * sizeRatio)
+  const limit = Math.min(envW * .88, cfg.maxBubbleWidthPx * sizeRatio)
+
+  const impulse = echoesMotion(f.time - echoesEvents(f.cue).birthMs, f.speed, f.quiet, cfg)
+  const enter = clamp(impulse.arrival)
+  const historyAt = (cue: Cue, t: number) =>
+    echoesHistory((t - echoesEvents(cue).birthMs) * f.speed, cfg.historyShiftMs, f.quiet)
+  const attachmentBias = (cue?: Cue) => cue && mapAttachmentKind(cue, f.cues, f.w, f.overlay, cfg.mapAttachments)
+    ? Math.min(f.h * .085, 50 * f.unit) : 0
+  const baselineAt = (t: number) => {
+    let hist = 0
+    for (let k = 1; k <= Math.min(f.cue.index, 3); k++) hist += historyAt(f.cues[k], t).progress
+    let bias = attachmentBias(f.cue)
+    for (let k = f.cue.index; k >= 0; k--) {
+      const h = historyAt(f.cues[k], t)
+      if (h.progress === 1) break
+      bias -= (attachmentBias(f.cues[k]) - attachmentBias(f.cues[k - 1])) * (1 - h.progress)
+    }
+    return f.y - Math.min(hist * 32 * sizeRatio, f.h * .20) - bias
+  }
+  const ly = baselineAt(f.time)
+  const clip = [f.y - f.h * .38, f.y + f.h * .47] as const
 
   const entries: {
     cue: Cue
     rows: ReturnType<Frame['rows']>
+    reservedRows: number
     mapKind?: MapAttachmentKind
     mapH: number
+    textSize: number
     width: number
     height: number
     outgoing: boolean
@@ -327,93 +510,165 @@ export function thread(f: Frame) {
   }[] = []
 
   let accum = 0
-  for (let i = 0; i < Math.min(f.cue.index + 1, 5); i++) {
+  // One extra measurement owns the oldest visible card's true speaker gap.
+  for (let i = 0; i < Math.min(f.cue.index + 1, 6); i++) {
     const cue = f.cues[f.cue.index - i]
-    const mapKind = mapAttachmentKind(cue, f.cues, f.w, f.overlay)
-    const rows = f.page(cue, f.rows(cue, size, limit - 2 * padX, mapKind ? f.heavy : f.regular, 'message-thread'), i === 0 ? 3 : 2)
+    const mapKind = mapAttachmentKind(cue, f.cues, f.w, f.overlay, cfg.mapAttachments)
+    const textSize = mapKind ? size * 1.12 : size
+    const wrapW = mapKind ? Math.min(envW * .94, Math.max(245 * f.unit, limit)) - 2 * padX : limit - 2 * padX
+    const activeFace = mapKind ? mapFace : bubbleFace
+    const allRows = f.rows(cue, textSize, wrapW, activeFace, 'message-thread')
+    const rows = f.page(cue, allRows, 3)
+    const reservedRows = Math.min(3, allRows.length)
     let width: number
     let height: number
     let mapH = 0
     if (mapKind) {
-      width = Math.min(limit, Math.max(255 * f.unit, limit * .84, ...rows.map(row => row.width + padX * 2)))
-      mapH = Math.round(width * .42)
-      height = mapH + rows.length * size * 1.18 + subSize * 1.35 + padY * 1.85
+      width = Math.min(envW * .94, Math.max(245 * f.unit, envW * .82, ...allRows.map(row => row.width + padX * 2)))
+      mapH = Math.round(width * .48)
+      height = mapH + reservedRows * textSize * 1.18 + subSize * 1.35 + padY * 1.85
     } else {
-      width = Math.max(66 * f.unit, ...rows.map(row => row.width + padX * 2))
-      height = rows.length * size * 1.22 + padY * 2
+      width = Math.max(66 * f.unit, ...allRows.map(row => row.width + padX * 2))
+      height = reservedRows * size * 1.22 + padY * 2
     }
-    const outgoing = speakerSide(f.cues, cue.index)
+    const outgoing = speakerSide(f.cues, cue.index, cfg.conversationPattern)
     if (i > 0) {
       const prevSameSide = entries[i - 1].outgoing === outgoing && !entries[i - 1].mapKind && !mapKind
       accum += prevSameSide ? withinGroupGap : betweenGroupGap
     }
     const x = outgoing ? right - width / 2 : left + width / 2
     const y = ly + accum + height / 2
-    entries.push({ cue, rows, mapKind, mapH, width, height, outgoing, x, y, i })
+    entries.push({ cue, rows, reservedRows, mapKind, mapH, textSize, width, height, outgoing, x, y, i })
     accum += height
   }
 
-  const nextGap = entries[1]
-    ? (entries[1].outgoing === entries[0].outgoing && !entries[0].mapKind && !entries[1].mapKind ? withinGroupGap : betweenGroupGap)
-    : betweenGroupGap
-  const shiftDist = (entries[0]?.height ?? 0) + nextGap
-  const delta = (1 - enter) * f.motion * shiftDist
-  const sweepProg = f.quiet ? 0 : 1 - smooth(f.advance(185))
-  const sweepBlur = f.quiet || f.low ? 0 : clamp((shiftDist / Math.max(1, size * 2.15)) - .38, 0, 1) * sweepProg * f.motion * .58
-  const outlinePulse = f.quiet ? 0 : 1 - smooth(f.advance(320))
+  const remainderAt = (i: number, t: number) => {
+    let remainder = 0
+    // Each still-moving cue retains its own finite displacement contribution.
+    for (let k = 0; k < i; k++) {
+      const e = entries[k], older = entries[k + 1]
+      const gap = older && older.outgoing === e.outgoing && !e.mapKind && !older.mapKind
+        ? withinGroupGap : betweenGroupGap
+      remainder += (1 - historyAt(e.cue, t).progress) * (e.height + gap)
+    }
+    return remainder
+  }
+  const sweepBlur = 0 // Per-composition projected velocity supplies directional kernels.
+  const outlinePulse = impulse.rim
+  const fillMult = clamp(cfg.bubbleOpacity, .6, 1)
+  const hiMult = clamp(cfg.highlightIntensity, 0, 1.2)
+  const minHistFloor = clamp(cfg.historyMinOpacity, .25, .95)
 
-  for (let j = entries.length - 1; j >= 0; j--) {
-    const { cue, rows, mapKind, mapH, width, height, outgoing, x, y, i } = entries[j]
-    const angle = i === 0 && !f.quiet ? (1 - enter) * f.motion * (outgoing ? -.056 : .056) : 0
-    const rotationClearance = i === 0
-      ? Math.max(0, (Math.abs(Math.sin(angle)) * width + (Math.cos(angle) - 1) * height) / 2)
-      : 0
-    const py = y - delta - rotationClearance
-    // Soft top-edge history masking dissolves older bubbles cleanly before hitting hard clip bounds (never dim active cue 0)
-    const clipFade = i === 0 ? 1 : smooth((clip[1] - (py + height * .5)) / (size * 2.2))
-    const ageFade = i >= 3 ? mix(.82, .48, clamp(i - 3)) : 1
-    const baseFade = i === 0 ? mix(.45, 1, enter) : (i === 4 ? (1 - enter) * .45 : ageFade)
+  let topVisibleTop = -Infinity
+  let topVisibleFade = 0
+
+  for (let j = Math.min(entries.length, 5) - 1; j >= 0; j--) {
+    const { cue, rows, reservedRows, mapKind, mapH, textSize, width: settledWidth, height, outgoing, x: settledX, y, i } = entries[j]
+    // Stable local layout, one parent transform for body/tail/glyphs/map.
+    const width = settledWidth, drawH = height, x = settledX, py = y, angle = 0
+    const events = echoesEvents(cue)
+    const pivotX = x + (outgoing ? 1 : -1) * width * .5
+    const pivotY = py - height * .5
+    const poseAt = (t: number) => {
+      const birth = echoesBubble((t - events.birthMs) * f.speed, cfg, f.quiet)
+      const scale = mix(1, birth.scale, Math.min(1, f.motion))
+      const tilt = birth.rotation * (outgoing ? -1 : 1) * f.motion
+      const older = entries[i + 1]
+      const gap = older && older.outgoing === outgoing && !mapKind && !older.mapKind
+        ? withinGroupGap : betweenGroupGap
+      // Reserve only the currently projected birth height, not a full-size
+      // invisible map below the viewport. Its caption enters with the map.
+      const landing = cue.index === 0 ? 0
+        : Math.max(0, scale - historyAt(cue, t).progress) * (height + gap)
+      // Tail-edge anchoring raises the opposite top corner during roll/growth.
+      // Reserve that projected intrusion rather than letting it hit history.
+      const clearance = Math.max(0, (height + 3) * (scale * Math.cos(tilt) - 1)
+        + (width + 3) * scale * Math.abs(Math.sin(tilt)))
+      return {
+        x: pivotX + birth.x * (outgoing ? 1 : -1) * sizeRatio * f.motion,
+        y: pivotY + baselineAt(t) - ly - remainderAt(i, t) + birth.y * sizeRatio * f.motion - clearance - landing,
+        scale,
+        angle: tilt,
+      }
+    }
+    const pose = poseAt(f.time)
+    const actualY = pose.y + (py - pivotY) * pose.scale
+
+    const clipFade = i === 0 ? 1 : smooth((clip[1] - (actualY + drawH * .12)) / (size * 2.5))
+    const hFade = clamp(cfg.historyDepthFade, 0, 1.5)
+    const rawAgeFade = i === 0 ? 1
+      : i === 1 ? Math.max(Math.min(.985, minHistFloor), mix(1, .92, clamp(hFade * .70)))
+      : i === 2 ? Math.max(Math.min(.97, minHistFloor), mix(.99, .84, clamp(hFade * .82)))
+      : i === 3 ? Math.max(Math.min(.95, minHistFloor), mix(.96, .68, clamp(hFade)))
+      : (1 - enter) * Math.max(minHistFloor * .78, mix(.84, .50, clamp(hFade)))
+    const baseFade = echoesBubble((f.time - events.birthMs) * f.speed, cfg, f.quiet).opacity * rawAgeFade
     const fade = clamp(baseFade * clipFade)
     if (fade <= .01) continue
 
-    const activeRowSoft = i === 0 && !f.quiet && !f.low ? (1 - enter) * .45 : 0
+    if (actualY + drawH * pose.scale * .5 > topVisibleTop && fade > .12) {
+      topVisibleTop = actualY + drawH * pose.scale * .5
+      topVisibleFade = fade
+    }
 
+    const activeRowSoft = !f.quiet && !f.low ? (1 - clamp((f.time - events.birthMs) * f.speed / cfg.entryDurationMs)) * .18 : 0
+    let compAge = -1
+    if (cfg.arrivalOutlineEnabled && !f.quiet && f.motion > 0 && cfg.outlineIntensity > 0) {
+      const rawAge = (f.time - events.finalMs) * f.speed
+      if (rawAge >= 0 && rawAge <= cfg.outlineDurationMs) compAge = rawAge
+    }
+
+    const shutter = echoesShutter(f.motionBlur,cfg,i>0)*f.motion
+    const before = poseAt(f.time - 1), after = poseAt(f.time + 1)
+    const blur = p.compose(pivotX, pivotY, pose, before, after, shutter, () => {
     if (mapKind) {
       drawMapAttachmentCard(
-        f, mapKind, cue, rows, width, height, mapH, x, py, padX, size, subSize,
-        angle, fade, i === 0 ? outlinePulse : 0, sweepBlur, activeRowSoft, clip, i === 0,
+        f, mapKind, cue, rows, width, drawH, mapH, x, py, padX, textSize, subSize, sizeRatio,
+        angle, fade, i === 0 ? outlinePulse : 0, compAge, sweepBlur, activeRowSoft, clip, true,
+        mapFace, bubbleFace, cfg, pal,
       )
-      continue
+      return
     }
 
-    const color = outgoing ? '#1d69ee' : '#262934'
-    const baseAccent = outgoing ? '#3b82f6' : '#3d4252'
-    const r = Math.min(height * .46, 15 * f.unit + 2)
+    const color = outgoing ? pal.outgoing : pal.incoming
+    const baseAccent = outgoing ? pal.outgoingAccent : pal.incomingAccent
+    const inkColor = outgoing ? pal.outgoingInk : pal.incomingInk
+    const r = reservedRows <= 1
+      ? drawH * cfg.bubbleRadiusRatio
+      : Math.min(drawH * .34, size * .92 + padY * .85)
     const hasTail = i === 0 || (entries[i - 1].outgoing !== outgoing || !!entries[i - 1].mapKind)
+    const tailW = Math.min(32, 19.0 * sizeRatio * cfg.tailSize)
+    const tailH = Math.min(32, 17.5 * sizeRatio * cfg.tailSize)
     const bubble: GlyphPaint = { opacity: fade, clip, angle, blurY: sweepBlur }
 
-    // Shadow, subtle outer arrival rim, bubble body, and seamless overlapping curved speech tail (width <= 34px)
-    const [sx, sy] = rotPoint(x, py - 4 * f.unit, x, py, angle)
-    p.card(sx, sy, width + 5 * f.unit, height + 4 * f.unit, '#0b0d17', { ...bubble, opacity: fade * .22, radius: r + 2 })
-    if (i === 0 && outlinePulse > .04 && f.motion > 0) {
-      p.card(x, py, width + 3.6 * f.unit, height + 3.6 * f.unit, '#000000', {
-        opacity: fade * outlinePulse * .54, clip, angle, accent: outgoing ? '#dcebff' : '#d5dce8',
-        border: 1.35, fill: 0, radius: r + 1.8, blurY: sweepBlur,
-      })
-    }
-    p.card(x, py, width, height, color, {
-      ...bubble, accent: baseAccent, border: hasTail ? .18 : .45, radius: r, sheen: .42, fill: outgoing ? .98 : .95,
+    const [sx, sy] = rotPoint(x, py - 3.5 * f.unit, x, py, angle)
+    p.card(sx, sy, width + 4.5 * f.unit, drawH + 3.5 * f.unit, '#090b13', { ...bubble, opacity: fade * .20, radius: r + 2 })
+    drawCompletionOutline(
+      p, x, py, width, drawH, r, angle, clip, sweepBlur, fade, compAge, sizeRatio,
+      outgoing ? pal.outgoingOutline : pal.incomingOutline, cfg, f.motion,
+      hasTail ? (outgoing ? 1 : -1) : 0, tailW, tailH,
+    )
+
+    const sheenBoost = (outgoing ? .32 : .24) * (.45 + hiMult * 1.1)
+    const borderGlow = (hasTail ? .24 : .42) + hiMult * (.26 + (i === 0 ? outlinePulse * .35 : 0))
+    const cardFill = (f.overlay ? (outgoing ? .94 : .90) : (outgoing ? .99 : .96)) * fillMult
+    p.card(x, py, width, drawH, color, {
+      ...bubble,
+      accent: baseAccent,
+      border: borderGlow,
+      radius: r,
+      sheen: sheenBoost,
+      fill: cardFill,
     })
     if (hasTail) {
-      const tailW = Math.min(34, 21 * f.unit)
-      const tailH = Math.min(34, 19 * f.unit)
       const [txTail, tyTail] = rotPoint(
-        x + (outgoing ? 1 : -1) * (width * .5 + tailW * .04),
-        py - height * .5 + tailH * .32,
+        x + (outgoing ? 1 : -1) * (width * .5 - Math.min(r * .38, tailW * .42)),
+        py - drawH * .5 + tailH * .24,
         x, py, angle,
       )
       p.card(txTail, tyTail, tailW, tailH, color, {
-        ...bubble, accent: baseAccent, border: 0, fill: outgoing ? .99 : .96, sheen: .12, tail: outgoing ? 1 : -1,
+        ...bubble, accent: baseAccent, border: 0,
+        fill: cardFill,
+        sheen: .10 + hiMult * .08, tail: outgoing ? 1 : -1,
       })
     }
 
@@ -423,11 +678,11 @@ export function thread(f: Frame) {
         : x + (row.width - width) / 2 + padX
       const baseYy = py + (rows.length / 2 - rIdx - .5) * size * 1.22 + size * .045
 
-      if (i > 0 || !cue.timed || cue.rtl || cue.mixed) {
-        const run = f.atlas.get(row.text, size, f.regular, f.dpr)
+      if (!cue.timed || cue.rtl || cue.mixed) {
+        const run = f.atlas.get(row.text, size, bubbleFace, f.dpr)
         const [tx, yy] = rotPoint(baseTx, baseYy, x, py, angle)
-        p.glyph(run, tx, yy, '#f5f6fb', {
-          opacity: fade * (i === 0 ? 1 : .92),
+        p.glyph(run, tx, yy, inkColor, {
+          opacity: fade * (i === 0 ? 1 : .96),
           clip,
           angle,
           softness: activeRowSoft,
@@ -436,12 +691,48 @@ export function thread(f: Frame) {
         return
       }
 
-      drawRowWords(f, cue, row, baseTx, baseYy, size, f.regular, x, py, angle, clip, fade, '#f7f8fc', sweepBlur, activeRowSoft)
+      drawEchoesRowWords(f, cue, row, baseTx, baseYy, size, bubbleFace, x, py, angle, clip, fade, inkColor, sweepBlur, activeRowSoft, cfg)
     })
+    })
+    if (f.options.echoesTelemetry) {
+      const outline = echoesOutline((f.time - events.finalMs) * f.speed, cfg, f.quiet)
+      f.options.echoesTelemetry({
+        cueId: cue.id, timeMs: f.time, birthMs: events.birthMs, finalMs: events.finalMs,
+        bubbleScale: pose.scale, rotation: pose.angle,
+        displacement: [pose.x - pivotX, pose.y - pivotY],
+        historyVelocity: ((baselineAt(f.time + 1) - remainderAt(i, f.time + 1))
+          - (baselineAt(f.time - 1) - remainderAt(i, f.time - 1))) * .5,
+        incomingVelocity: [(after.x - before.x) * .5, (after.y - before.y) * .5],
+        directionalBlur: blur,
+        outlineScale: [1 + outline.expansion * sizeRatio * 2 / width, 1 + outline.expansion * sizeRatio * 2 / height],
+        outlineOpacity: outline.opacity * fade * f.motion,
+        wordPresentation: !cue.timed || cue.rtl || cue.mixed ? 'shaped-line' : 'tokens',
+        words: !cue.timed || cue.rtl || cue.mixed ? [] : cue.tokens.map(tok => ({
+          id: tok.id, onsetMs: tok.startMs, ...echoesWord((f.time - tok.startMs) * f.speed, cfg, f.quiet),
+        })),
+      })
+    }
+  }
+
+  const headerLabel = echoesTimestampLabel(f, cfg)
+  if (headerLabel && topVisibleFade > .05) {
+    const headerY = Math.min(clip[1] - size * .55, topVisibleTop + Math.max(16 * sizeRatio, size * .92))
+    const headerClipFade = smooth((clip[1] - headerY) / (size * 1.8))
+    const headerOpacity = clamp(topVisibleFade * headerClipFade * .78)
+    if (headerOpacity > .02) {
+      const headerSize = Math.max(9.5 * sizeRatio, size * .48)
+      const headerRun = f.atlas.get(headerLabel, headerSize, f.regular, f.dpr)
+      p.glyph(headerRun, 0, headerY, '#e8edf8', {
+        opacity: headerOpacity,
+        clip,
+        blurY: sweepBlur * .35,
+      })
+    }
   }
 }
-
 export function ledger(f: Frame) {
+  const variant = resolveVariant('payments', f.options.paymentVariant)
+  if (variant !== 'ledger') { paymentVariant(f, variant); return }
   const { p } = f
   p.root.rotation.set(0, 0, 0)
   p.root.position.set(0, 0, 0)
@@ -546,6 +837,8 @@ export function ledger(f: Frame) {
 }
 
 export function notifications(f: Frame) {
+  const variant = resolveVariant('notifications', f.options.notificationVariant)
+  if (variant !== 'glass-stack') { notificationVariant(f, variant); return }
   const { p } = f
   p.root.rotation.set(0, 0, 0)
   p.root.position.set(0, 0, 0)

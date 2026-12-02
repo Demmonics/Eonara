@@ -1,0 +1,30 @@
+.motion-inspector{position:fixed;right:16px;top:84px;bottom:20px;width:354px;max-width:calc(100vw - 32px);z-index:40;overflow:auto;padding:18px;background:rgba(18,22,29,.98);color:#edf0f5;border:1px solid #535c6b;border-radius:12px;box-shadow:0 18px 60px #0008;font:13px/1.5 "Inter Variable",sans-serif;color-scheme:dark;overscroll-behavior:contain}
+.motion-inspector *{box-sizing:border-box}
+.motion-inspector header,.motion-inspector .dev-row,.motion-inspector .dev-buttons,.motion-inspector .dev-transport{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.motion-inspector header{justify-content:space-between}
+.motion-inspector h2{font:24px/1.2 "Playfair Display Variable",Georgia,serif;margin:3px 0 12px}
+.motion-inspector h3{font-size:15px;margin:16px 0 10px}
+.motion-inspector small,.motion-inspector .dev-note{color:#bac3d1}
+.motion-inspector .dev-note{font-size:12px}
+.motion-inspector .dev-style{font-weight:600;color:#f3bd91}
+.motion-inspector label{display:flex;flex-direction:column;gap:4px;margin:6px 0;flex:1;min-width:100px}
+.motion-inspector button,.motion-inspector select,.motion-inspector input:not([type=range]):not([type=checkbox]),.motion-inspector textarea{font:inherit;color:inherit;background:#252c37;border:1px solid #596272;border-radius:5px;padding:8px;min-height:36px;max-width:100%}
+.motion-inspector button{cursor:pointer;transition:background .12s,transform .12s}
+.motion-inspector button:hover{background:#394352}
+.motion-inspector button:active{transform:translateY(1px)}
+.motion-inspector :focus-visible{outline:2px solid #efb489;outline-offset:2px}
+.motion-inspector select,.motion-inspector textarea{width:100%}
+.motion-inspector input[type=range]{accent-color:#efb489;min-width:0;width:100%;margin:6px 0}
+.motion-inspector input[type=checkbox]{accent-color:#efb489;align-self:flex-start}
+.motion-inspector .dev-freeze{flex-direction:row;align-items:center;font-size:12px}
+.motion-inspector details{border-top:1px solid #414b5b;margin-top:12px;padding-top:8px}
+.motion-inspector summary{cursor:pointer;font-weight:600;min-height:30px}
+.motion-inspector .dev-parameter{margin:10px 0}
+.motion-inspector .dev-parameter span{display:flex;align-items:center;gap:10px}
+.motion-inspector output{font-variant-numeric:tabular-nums;min-width:48px;text-align:right}
+.motion-inspector textarea{height:150px;font:12px/1.5 Consolas,monospace}
+.motion-inspector pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.5 Consolas,monospace}
+.motion-inspector .dev-status{font-size:12px;color:#e6c6ac;min-height:36px}
+.motion-inspector [hidden]{display:none!important}
+@media(max-width:800px){.motion-inspector{top:150px;bottom:12px;right:12px;width:320px}}
+@media(prefers-reduced-motion:reduce){.motion-inspector button{transition:none}}

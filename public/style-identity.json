@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "brand": "EONARA",
+  "tagline": "The Art of Sound",
+  "compatibility": "Display names only. Stable IDs, categories, ordering, serialized settings, pins, presets, fixtures, routing and source filenames are unchanged. Previous names identify historical Eonara labels, not renamed third-party products. This manifest is not trademark clearance.",
+  "styles": [
+    {"id":"ship","name":"Odyssey","previousName":"Ship","category":"Typography","description":"Words surge through a cinematic corridor of depth and motion."},
+    {"id":"fisheye","name":"Parallax","previousName":"Fisheye","category":"Typography","description":"Lyrics unfold through a shifting optical perspective."},
+    {"id":"visual","name":"Reverie","previousName":"Visual","category":"Typography","description":"An intimate composition of typography and meaningful imagery."},
+    {"id":"fisheye-visual","name":"Parallax Illustrated","previousName":"Fisheye Visual","category":"Typography","description":"Semantic illustrations emerge within a sculpted optical landscape."},
+    {"id":"ship-visual","name":"Odyssey Illustrated","previousName":"Ship Visual","category":"Typography","description":"Expressive illustrations accompany powerful kinetic typography."},
+    {"id":"codestyle","name":"Syntax","previousName":"Codestyle","category":"Typography","description":"Lyrics emerge through the expressive rhythm of code."},
+    {"id":"codestyle-visual","name":"Syntax Illustrated","previousName":"Codestyle Visual","category":"Typography","description":"Computational typography meets visual storytelling."},
+    {"id":"ink","name":"Inkwell","previousName":"Ink","category":"Typography","description":"Typography emerges through the organic diffusion of ink."},
+    {"id":"book-writing","name":"Chronicle","previousName":"Book Writing","category":"Typography","description":"Lyrics unfold across the turning pages of a living book."},
+    {"id":"handwriting-pen","name":"Quill","previousName":"Handwriting Pen","category":"Typography","description":"Words are written through expressive calligraphic motion."},
+    {"id":"branches","name":"Arbor","previousName":"Branches","category":"Spatial","description":"Words grow through organically connected branches."},
+    {"id":"web","name":"Arachne","previousName":"Web","category":"Spatial","description":"Lyrics are woven into an intricate living network of silk."},
+    {"id":"traumatizing-spider","name":"Arachnophobia","previousName":"Traumatizing Spider","category":"Spatial","description":"A haunting encounter with an unsettling eight-legged weaver."},
+    {"id":"constellation","name":"Astralis","previousName":"Constellation","category":"Spatial","description":"Words illuminate stars and reveal celestial formations."},
+    {"id":"orbit-360","name":"Celestial Orbit","previousName":"Orbit 360°","category":"Spatial","description":"Typography surrounds the viewer in an immersive orbital composition."},
+    {"id":"message-thread","name":"Echoes","previousName":"Message Thread","category":"Interface","description":"Lyrics unfold through a sequence of conversations."},
+    {"id":"payments","name":"Ledger","previousName":"Payments","category":"Interface","description":"Words take shape through an elegantly structured transaction interface."},
+    {"id":"map-journey","name":"Atlas","previousName":"Map Journey","category":"Spatial","description":"A cinematic journey through evolving worlds."},
+    {"id":"notifications","name":"Pulse","previousName":"Notifications","category":"Interface","description":"Lyrics arrive through layered, expressive notification compositions."}
+  ]
+}

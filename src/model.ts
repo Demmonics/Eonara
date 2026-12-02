@@ -2,8 +2,10 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { normalizePoints, parseBlend, parseRotation } from './color/gradientState';
 import type { GradientPoint, ZenBlendMode } from './color/gradientState';
+import type { IllustrationMode } from './motion/types';
+import { parseArtMode, parsePlacement } from './illustrations/registry';
 
-export interface CueWord { startMs: number; endMs: number; text: string }
+export interface CueWord { startMs: number; endMs: number; text: string; timingOrigin?: 'source-word' | 'estimated' | 'generated-asr' }
 export interface CueLine extends CueWord { words?: CueWord[] }
 export interface MediaSession {
   id: string;
@@ -24,19 +26,40 @@ export interface Artwork { dataUrl: string; hash: string }
 export type BackgroundMode = 'atmospheric' | 'liquid-glass' | 'artwork' | 'mesh' | 'zen' | 'minimal' | 'manual';
 
 export type { GradientPoint, ZenBlendMode } from './color/gradientState';
+export type { IllustrationMode } from './motion/types';
+export type { CaptionStatusState, LiveCaptionSegment, LiveCaptionStatus } from './lyrics/liveCaptions';
+
+const parseIllustrationMode = (value: unknown): IllustrationMode => parseArtMode(value, 'automatic');
+
+const clampSettingNumber = (value: unknown, fallback: number, min: number, max: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 
 export const defaults = {
   activeStyle: 'ship',
   pins: [] as string[],
   size: 100, font: 'Inter Variable', weight: 600,
-  sourceId: '', estimated: false, autoLookup: true,
+  visualFont: '', visualWeight: 0,
+  sourceId: '', estimated: true, autoLookup: true,
+  liveCaptions: false,
+  developerMode: false,
   overlay: false, clickThrough: true, hidePaused: true,
   fullscreen: false, hideFullscreen: true, keepAwake: false, desktopOnly: false, monitor: '', placement: 'center', overlaySize: 65,
   matchArt: true, paletteLocked: false, mode: 'atmospheric' as BackgroundMode,
   primary: '#254873', secondary: '#17192d', accent: '#efab78',
-  saturation: 100, brightness: 100, darkness: 58, glass: 64, tint: 55,
+  saturation: 100, vibrance: 100, highlightShoulder: 100, brightness: 100, darkness: 58, glass: 64, tint: 55,
   backgroundMotion: 52, grain: 23, blur: 70, transition: 980, contrast: 80,
   intensity: 100, motionSpeed: 100, motionBlur: 10, backdrop: 0,
+  constellationMode: 'automatic' as 'automatic' | 'astronomical' | 'procedural',
+  constellation: 'auto',
+  branchFamily: 'automatic', webSpider: true,
+  mapWorld: 'automatic', mapVariation: 0, mapWorldLocked: false, mapSemantic: true,
+  notificationVariant: 'glass-stack', paymentVariant: 'ledger',
+  immersiveMonitor: '',
+  opticalCurvature: 100, motionImpact: 100, accentIntensity: 100,
+  illustrationDensity: 100, illustrationMode: 'automatic' as IllustrationMode,
+  ambientIllustrationMode: 'filled' as IllustrationMode,
+  illustrationSize: 100, illustrationOpacity: 100, illustrationPlacement: 'auto' as import('./illustrations/registry').IllustrationPlacement,
+  ambientSilhouettes: true, silhouetteOpacity: 100, silhouetteSize: 100,
   activeColor: '', inactiveColor: '', textColor: '',
   offsets: {} as Record<string, number>, rememberOffset: false,
   zenPoints: [
@@ -61,7 +84,22 @@ export function loadSettings(): Settings {
     const custom = points.length > 0 && JSON.stringify(points) !== JSON.stringify(defaults.zenPoints);
     return { ...defaults, ...parsed, zenPoints: points.length ? points : defaults.zenPoints,
       zenBlendMode:parseBlend(parsed.zenBlendMode), zenRotation:parseRotation(parsed.zenRotation),
-      zenAuto:typeof parsed.zenAuto === 'boolean' ? parsed.zenAuto : !custom };
+      zenAuto:typeof parsed.zenAuto === 'boolean' ? parsed.zenAuto : !custom,
+      liveCaptions: typeof parsed.liveCaptions === 'boolean' ? parsed.liveCaptions : false,
+      developerMode: typeof parsed.developerMode === 'boolean' ? parsed.developerMode : false,
+      illustrationMode: parseIllustrationMode(parsed.illustrationMode),
+      ambientIllustrationMode: parseArtMode(parsed.ambientIllustrationMode, 'filled'),
+      illustrationPlacement: parsePlacement(parsed.illustrationPlacement),
+      illustrationSize: clampSettingNumber(parsed.illustrationSize, defaults.illustrationSize, 50, 150),
+      illustrationOpacity: clampSettingNumber(parsed.illustrationOpacity, defaults.illustrationOpacity, 0, 100),
+      illustrationDensity: clampSettingNumber(parsed.illustrationDensity, defaults.illustrationDensity, 0, 150),
+      ambientSilhouettes: typeof parsed.ambientSilhouettes === 'boolean' ? parsed.ambientSilhouettes : defaults.ambientSilhouettes,
+      silhouetteOpacity: clampSettingNumber(parsed.silhouetteOpacity, defaults.silhouetteOpacity, 0, 200),
+      silhouetteSize: clampSettingNumber(parsed.silhouetteSize, defaults.silhouetteSize, 50, 175),
+      visualFont: typeof parsed.visualFont === 'string' ? parsed.visualFont : defaults.visualFont,
+      visualWeight: typeof parsed.visualWeight === 'number' && Number.isFinite(parsed.visualWeight)
+        ? (parsed.visualWeight >= 200 ? Math.min(900, Math.max(200, parsed.visualWeight)) : 0)
+        : defaults.visualWeight };
   }
   catch { return { ...defaults }; }
 }
@@ -131,5 +169,6 @@ export class PlaybackClock {
 }
 
 export function trackKey(s?: MediaSession) {
-  return s?.title ? [s.title, s.artist, s.album, Math.round((s.durationMs ?? 0) / 1000)].map(x => String(x).normalize('NFC').trim().toLowerCase()).join('\u001f') : '';
+  if (!s?.title) return '';
+  return [s.source, s.title, s.artist].map(x => x.trim().toLowerCase()).join('::');
 }

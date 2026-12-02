@@ -34,11 +34,15 @@ ALL_STYLES = [
     "fisheye",
     "visual",
     "fisheye-visual",
+    "ship-visual",
     "codestyle",
     "codestyle-visual",
+    "ink", "book-writing", "handwriting-pen",
     "branches",
     "web",
+    "traumatizing-spider",
     "constellation",
+    "orbit-360",
     "message-thread",
     "payments",
     "map-journey",
@@ -246,6 +250,10 @@ def run_suite(args) -> dict:
         expect(page.locator(".stage canvas")).to_be_visible()
         page.evaluate("() => window.__lyricFixture.waitFonts()")
 
+        discovered_styles = page.evaluate("() => window.__lyricFixture.styles?.() || []")
+        if args.styles.strip() == "all" and discovered_styles:
+            phase_styles = discovered_styles
+
         # 2a. Edge-case coverage across representative styles
         edge_sheet = []
         edge_styles = ["ship", "fisheye", "codestyle"]
@@ -266,10 +274,12 @@ def run_suite(args) -> dict:
                 if st == "ship":
                     edge_sheet.append((f"{fx_id} @ {sample_time}ms", args.out / rec["image"]))
 
-        # Verify repeated words produce distinct glyph/token draws when revealed, and gaps draw 0 glyphs
+        # This fixture has a 1800ms breath: context stays, but no word is active.
+        # Long rests/final tails are separately checked by live_timing_review.
         gap_rec = next(r for r in records if r["frame_id"] == "frames/edge_gaps_ship")
-        assert gap_rec["inspection"]["cueIndex"] == -1 and len(gap_rec["inspection"]["glyphs"]) == 0, (
-            f"Expected blank stage in instrumental gap, got {gap_rec['inspection']}"
+        assert gap_rec["inspection"]["presence"] == "bridge" and gap_rec["inspection"]["glyphs"] \
+            and gap_rec["inspection"].get("activeTokenText") is None, (
+            f"Expected inactive retained context during musical breath, got {gap_rec['inspection']}"
         )
         make_contact_sheet(edge_sheet, args.out / "contact-edge-cases.png", cols=4)
 
@@ -288,7 +298,7 @@ def run_suite(args) -> dict:
                     stage_only=True,
                 )
                 records.append(rec)
-                if st in ("ship", "fisheye", "visual", "fisheye-visual"):
+                if st in ("ship", "fisheye", "visual", "fisheye-visual", "ship-visual"):
                     phase_sheet.append((f"{st} t={t}ms", args.out / rec["image"]))
         make_contact_sheet(phase_sheet, args.out / "contact-phases.png", cols=5)
 
@@ -352,7 +362,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--viewports", default="760x530,1182x741,1280x800")
     parser.add_argument("--dprs", default="1,1.25,2")
-    parser.add_argument("--styles", default="ship,fisheye,visual,fisheye-visual")
+    parser.add_argument("--styles", default="ship,fisheye,visual,fisheye-visual,ship-visual")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     manifest = run_suite(args)

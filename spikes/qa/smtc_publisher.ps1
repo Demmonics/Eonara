@@ -1,5 +1,5 @@
 param(
-    [ValidateRange(4, 3600)][int]$HoldSeconds = 45,
+    [ValidateRange(4, 7200)][int]$HoldSeconds = 45,
     [string]$Title = 'Eonara QA Local Track',
     [string]$CommandsFile
 )

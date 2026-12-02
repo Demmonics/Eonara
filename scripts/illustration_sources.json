@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "iconify": {"repo": "iconify/icon-sets", "revision": "2f52b4c291f69e6a5de6515a6188f1a5f63ff576"},
+  "collections": {
+    "noto": {"repo": "googlefonts/noto-emoji", "revision": "99701e07d3d1fe1bdbcdb14964547f0fd592966f", "license": "Apache-2.0", "licensePath": "svg/LICENSE", "author": "Google LLC"},
+    "ph": {"repo": "phosphor-icons/core", "revision": "2b75f3ad12b420c9504ef05df8d2564a28f8500e", "license": "MIT", "licensePath": "LICENSE", "author": "Phosphor Icons"},
+    "fluent": {"repo": "microsoft/fluentui-emoji", "revision": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc", "license": "MIT", "licensePath": "LICENSE", "author": "Microsoft Corporation"},
+    "doodle": {"repo": "oreo-design/doodle-icons", "revision": "d9624c68af659e36ae63e08b941bf1edde20658d", "license": "MIT", "licensePath": "LICENSE", "author": "Nicole Tang"}
+  },
+  "cldr": {"repo": "unicode-org/cldr", "revision": "951424004be6546803d531ee4a81d879d2aaaf5d", "license": "Unicode-3.0", "languages": ["en", "es", "fr", "de", "hi", "ar", "ja", "ko"]},
+  "reviewedNotBundled": [
+    {"repo": "MariaLetta/mega-doodles-pack", "revision": "4383d4323ddf11d79523ae9ee961ab5a08283d0d", "license": "CC-BY-SA-4.0", "decision": "Expressive artwork; separate share-alike pack deferred in favor of MIT doodles. README explicitly licenses content."},
+    {"repo": "DudychMarian/duma-icons", "revision": "036ff6377aed7ef3e61b63b454d19a8c666ef83c", "license": "MIT", "decision": "Reviewed; expressive selected doodles cover core needs without duplicating a second outline pack."},
+    {"repo": "game-icons/icons", "revision": "82d948812bfe3f269ef8f731dcdb07b08160edc4", "license": "CC-BY-3.0 / contributor CC0 exceptions", "decision": "Strong expressive silhouettes; contributor-level attribution required. Prefer MIT Phosphor for bundled silhouettes; no artwork copied."},
+    {"repo": "tabler/tabler-icons", "revision": "a1422751964ae9c7d9acb5c8d9a7a9c1ff0f8192", "license": "MIT", "decision": "Reviewed alternative outline artwork; avoid redundant UI-oriented collection."},
+    {"url": "https://khushmeen.com/icons.html", "license": "CC0 stated on artist site", "decision": "Reviewed alternative. Unversioned download not bundled; no claim of pinned asset provenance."}
+  ]
+}

@@ -1,0 +1,15 @@
+Selected HYG v4.0 star records: David Nash / Astronexus and contributors.
+Source: https://github.com/astronexus/HYG-Database
+Current upstream: https://codeberg.org/astronexus/hyg
+
+Star data is licensed under Creative Commons Attribution-ShareAlike 4.0:
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Eonara changes: subset of 75 HIP records, RA hours converted to degrees,
+coordinates rounded to six decimal places. Catalog epoch: J2000.
+Input revision: c7f7f883fe678cc7680169a50ccd7dcc49b060ce
+Input gzip SHA-256: 8e3ff9e67445e558a759b117910850cff1b1d4d492f45f715c2ee2db3d869bac
+
+You may share and adapt this data with attribution, indication of changes,
+and the same license for adapted data. No endorsement is implied.
+Original Eonara line graphs and renderer code are separately licensed.

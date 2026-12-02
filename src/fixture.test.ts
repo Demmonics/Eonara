@@ -18,6 +18,7 @@ describe('Visual fixture cue sets', () => {
       'rtl',
       'mixed-script',
       'line-only',
+      'semantic',
       'suite',
       'demo',
     ] as const
@@ -33,7 +34,7 @@ describe('Visual fixture cue sets', () => {
     const repeated = buildTimeline(fixtureSpecs.repeated.lines)
     expect(repeated).toHaveLength(1)
     expect(repeated[0].timed).toBe(true)
-    expect(repeated[0].tokens.map(t => t.text)).toEqual(['night', 'after', 'night', 'light', 'meets', 'light', 'inside', 'the', 'night'])
+    expect(repeated[0].tokens.map(t => t.text)).toEqual(['night', 'after', 'night,', 'light', 'meets', 'light', 'inside', 'the', 'night'])
     expect(new Set(repeated[0].tokens.map(t => t.from)).size).toBe(repeated[0].tokens.length)
 
     const punctuated = buildTimeline(fixtureSpecs.punctuation.lines)
@@ -48,7 +49,12 @@ describe('Visual fixture cue sets', () => {
     expect(mixed[0].mixed).toBe(true)
 
     const lineOnly = buildTimeline(fixtureSpecs['line-only'].lines)
-    expect(lineOnly.every(cue => !cue.timed && cue.tokens.length === 1)).toBe(true)
+    expect(lineOnly.every(cue => !cue.timed && cue.tokens.length > 1
+      && cue.tokens.every(token => token.origin === 'presentation'))).toBe(true)
+
+    const semantic = buildTimeline(fixtureSpecs.semantic.lines)
+    expect(semantic).toHaveLength(8)
+    expect(semantic[7].mixed).toBe(true)
 
     const gaps = buildTimeline(fixtureSpecs.gaps.lines)
     expect(findCue(gaps, 2400)).toBeUndefined()

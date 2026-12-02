@@ -9,13 +9,21 @@ export interface LyricWord {
   startMs: number
   endMs: number
   text: string
+  timingOrigin?: 'source-word' | 'estimated' | 'generated-asr'
 }
 
 export interface LyricLine extends LyricWord {
   words?: LyricWord[]
 }
 
-export type LyricsQuality = 'word' | 'line' | 'estimated' | 'plain' | 'unavailable' | 'instrumental'
+export type LyricsQuality =
+  | 'word'
+  | 'line'
+  | 'estimated'
+  | 'plain'
+  | 'unavailable'
+  | 'instrumental'
+  | 'generated-asr'
 
 export interface LyricsResult {
   lines: LyricLine[]

@@ -35,6 +35,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 }
 .stage { position: absolute; inset: 0; z-index: -2; overflow: hidden; }
 .stage canvas { position: absolute; width: 100%; height: 100%; display: block; inset: 0; }
+.immersive .workspace { height: 100dvh; min-height: 0; }
+.immersive .hero { height: 100dvh; min-height: 0; flex: 1; }
+.immersive .top, .immersive .hero-footer, .immersive .pages, .immersive .arrow,
+.immersive .gallery, .immersive #panel, .immersive #about-modal,
+.immersive .stage-lower { display: none !important; }
+.immersive body { overflow: hidden; }
+.immersive-controls {
+  position: fixed; z-index: 100; left: 50%; bottom: 22px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 22px; padding: 12px 18px;
+  background: #111824e8; border: 1px solid #8292a755; border-radius: 16px;
+  color: #f4f5f7; font: 13px "Inter Variable",sans-serif;
+}
+.immersive-controls[hidden] { display: none; }
+.immersive-controls button { border: 1px solid #8192ad; background: #253247; border-radius: 9px; padding: 8px 13px; }
 .stage-lower {
   z-index: -1; pointer-events: none; position: absolute; inset: 66% 0 0;
   background: linear-gradient(
@@ -309,6 +323,63 @@ input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.12); }
   content: ""; z-index: -1;
   background: linear-gradient(0deg, rgba(6, 9, 15, 0.88) 0%, rgba(6, 9, 15, 0.30) 50%, transparent 100%);
 }
+/* Demo catalog only; hero manual/locked colors and Live rendering are independent. */
+.curated-gallery .tile {
+  background:
+    radial-gradient(85% 135% at 100% 0%, color-mix(in srgb, var(--tile-a) 66%, transparent) 0%, transparent 70%),
+    radial-gradient(115% 145% at 60% 18%, color-mix(in srgb, var(--tile-s) 94%, transparent) 0%, transparent 75%),
+    radial-gradient(125% 150% at 0% 15%, var(--tile-p) 0%, transparent 88%),
+    var(--tile-bg);
+}
+.curated-gallery .tile canvas { opacity: 1; mix-blend-mode: normal; }
+.curated-gallery .tile::after {
+  background: linear-gradient(0deg, rgba(6, 9, 15, .72) 0%, rgba(6, 9, 15, .08) 46%, transparent 78%);
+}
+/* Scoped P6 rounded gallery presentation & approved 4-color Demo gradients for Parallax family */
+.tile[data-style="fisheye"],
+.tile[data-style="fisheye-visual"] {
+  border-radius: 18px;
+}
+.tile[data-style="fisheye"]::after,
+.tile[data-style="fisheye-visual"]::after {
+  background: linear-gradient(
+    0deg,
+    rgba(6, 9, 15, 0.84) 0%,
+    rgba(6, 9, 15, 0.40) 34%,
+    rgba(6, 9, 15, 0.08) 64%,
+    transparent 100%
+  );
+}
+.curated-gallery .tile[data-style="fisheye"] {
+  background:
+    radial-gradient(90% 130% at 94% 12%, color-mix(in srgb, #9e5a38 78%, transparent) 0%, transparent 66%),
+    radial-gradient(110% 140% at 52% 28%, color-mix(in srgb, #684078 86%, transparent) 0%, transparent 72%),
+    radial-gradient(115% 135% at 18% 58%, color-mix(in srgb, #a21559 88%, transparent) 0%, transparent 76%),
+    radial-gradient(120% 135% at 6% 12%, #3b5a8c 0%, transparent 82%),
+    var(--tile-bg);
+}
+.curated-gallery .tile[data-style="fisheye-visual"] {
+  background:
+    radial-gradient(92% 132% at 92% 14%, color-mix(in srgb, #c49a32 82%, transparent) 0%, transparent 68%),
+    radial-gradient(112% 138% at 54% 26%, color-mix(in srgb, #a67a26 86%, transparent) 0%, transparent 74%),
+    radial-gradient(118% 138% at 14% 22%, color-mix(in srgb, #77716a 78%, transparent) 0%, transparent 76%),
+    radial-gradient(125% 140% at 50% 95%, #49351c 0%, transparent 86%),
+    var(--tile-bg);
+}
+.curated-gallery .tile[data-style="fisheye"]::after,
+.curated-gallery .tile[data-style="fisheye-visual"]::after {
+  background: linear-gradient(
+    0deg,
+    rgba(6, 9, 15, 0.68) 0%,
+    rgba(6, 9, 15, 0.24) 32%,
+    rgba(6, 9, 15, 0.04) 62%,
+    transparent 86%
+  );
+}
+.curated-demo .stage-lower {
+  background: linear-gradient(0deg, var(--env-gallery) 0%,
+    color-mix(in srgb, var(--env-gallery) 60%, transparent) 30%, transparent 90%);
+}
 .tile:hover, .tile:focus-within {
   border-color: rgba(255, 255, 255, 0.44);
   transform: translateY(-1px);
@@ -420,6 +491,24 @@ summary { color: var(--env-muted); font-size: 11.5px; padding: 9px 0 4px; cursor
   left: 50%; top: 72px; transform: translateX(-50%); z-index: 9;
 }
 .status-banner[hidden] { display: none; }
+
+.generated-caption-pill {
+  pointer-events: none; user-select: none;
+  position: absolute; left: 50%; top: 68px; transform: translateX(-50%); z-index: 22;
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 12px; border-radius: 999px;
+  background: rgba(11, 14, 22, 0.78); backdrop-filter: blur(16px);
+  border: 1px solid rgba(232, 196, 147, 0.36);
+  color: rgba(246, 241, 231, 0.94);
+  font-size: 10.5px; font-weight: 580; letter-spacing: .06em; text-transform: uppercase;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+}
+.generated-caption-pill::before {
+  content: ''; width: 6px; height: 6px; border-radius: 50%;
+  background: #e8c493; box-shadow: 0 0 8px rgba(232, 196, 147, 0.75);
+}
+.generated-caption-pill[hidden] { display: none; }
+html.overlay .generated-caption-pill { position: fixed; top: 14px; }
 .notice {
   position: fixed; top: 68px; right: 18px; max-width: min(360px, calc(100vw - 36px));
   z-index: 30; background: rgba(20, 25, 36, 0.92); backdrop-filter: blur(18px);

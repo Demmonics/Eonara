@@ -1,6 +1,16 @@
 # Dynamic color engine
 
-The color engine uses the artwork bytes supplied by the native media session. It does not read Spotify styles, swatches, or UI state. The useful visual cue from the [reference study](VISUAL_ANALYSIS.md) is the hierarchy: neutral active lyrics, a subdued backdrop, and chromatic accents for selection and progress. The palette, rendering code, and test images are independent.
+## Demo presentation boundary
+
+All 19 curated Demo palettes use the official names in
+[STYLE_IDENTITY.md](STYLE_IDENTITY.md); their stable IDs still key the swatches.
+`demoPresentation.ts` applies a small exposure/veil lift only to automatic,
+unlocked Demo. Live, transparent overlay, explicit fixture colors, locked palettes
+and user manual colors bypass it. The extraction algorithm, seven shaders and
+grain equations below are unchanged. Gallery-only canvas resolution and label
+veil corrections do not change the main animation renderer.
+
+The color engine uses the artwork bytes supplied by the native media session. It does not read Spotify styles, swatches, or UI state. The design target for live playback is a clear tonal hierarchy: neutral active lyrics, a subdued backdrop, and chromatic accents for selection and progress. The palette, rendering code, and test images are independent.
 
 ## Extraction and role selection
 

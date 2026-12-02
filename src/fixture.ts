@@ -16,6 +16,8 @@ export type FixtureSetId =
   | 'rtl'
   | 'mixed-script'
   | 'line-only'
+  | 'semantic'
+  | 'semantic-stress'
   | 'suite'
 
 export interface FixtureSpec {
@@ -193,6 +195,46 @@ export const fixtureSpecs: Record<FixtureSetId, FixtureSpec> = {
     lines: [
       { startMs: 0, endMs: 2000, text: 'No per-word timing on this line' },
       { startMs: 2150, endMs: 4200, text: 'Second untimed line follows closely' },
+    ],
+  },
+  semantic: {
+    id: 'semantic',
+    label: 'Semantic & Multilingual Showcase',
+    durationMs: 16_400,
+    sampleTimesMs: [1200, 3100, 5000, 6900, 9100, 11_100, 13_100, 15_400],
+    lines: [
+      timed('Writing slowly on the blackboard', 0, 1950),
+      timed('Quiet church bells echo tonight', 2100, 3900),
+      timed('The sun goes down softly', 4050, 5800),
+      timed('Walking on a live electric wire', 5950, 7850),
+      timed('Sweating hard, lost the fight in the ring', 8000, 9950, ['Sweating', 'hard', 'lost', 'the', 'fight', 'in', 'the', 'ring']),
+      timed('Falling in love under the moon', 10_100, 11_950),
+      timed('Waves crash beside the mountain pine', 12_100, 13_950),
+      timed('सूरज قمر 太陽 달 corazón soleil', 14_150, 16_200),
+    ],
+  },
+  'semantic-stress': {
+    id: 'semantic-stress',
+    label: 'Illustration coverage, idioms and timing',
+    durationMs: 18_500,
+    sampleTimesMs: [250, 950, 1650, 2350, 3050, 3750, 4450, 5200, 6200, 7500, 9000, 10400, 13500, 17100],
+    lines: [
+      timed('Chalk', 0, 600),
+      timed('Blackboard', 700, 1300),
+      timed('Sun', 1400, 2000),
+      timed('Wire', 2100, 2700),
+      timed('Sweat', 2800, 3400),
+      timed('Fighter', 3500, 4100),
+      timed('Church', 4200, 4800),
+      timed('Lost the fight', 4900, 5600),
+      timed('Broken heart', 5700, 6400),
+      timed('and so here now', 6500, 7100),
+      timed('Sun moon rain fire', 7200, 7700),
+      timed('सूरज قمر 太陽 달 corazón soleil', 7900, 9400),
+      timed('Walking on a wire under the sun', 9600, 10_900),
+      timed('Running out of time while the quiet church bells drift across the mountain and river', 11_000, 13_900),
+      // More than 2600ms known-gap retention: stale motifs must clear here.
+      timed('A guitar and a dragon', 17_000, 18_300),
     ],
   },
   suite: {

@@ -17,6 +17,9 @@
     "allow-get-settings",
     "allow-save-settings",
     "allow-native-diagnostics",
-    "allow-native-window-visible"
+    "allow-native-window-visible",
+    "allow-main-fullscreen",
+    "allow-get-caption-status",
+    "allow-set-live-captions-enabled"
   ]
 }

@@ -50,19 +50,25 @@ export function manualPalette(primary: string, secondary: string, accent: string
 }
 
 const styleSeedSwatches: Record<string, readonly [string, string, string]> = {
-  ship: ['#0c3b63', '#1d7db0', '#dd8944'],
-  fisheye: ['#5c124f', '#bd2d62', '#f29f7d'],
-  visual: ['#0b4d42', '#1d8a6e', '#e5c678'],
-  'fisheye-visual': ['#62142d', '#b83c48', '#f0af82'],
-  codestyle: ['#143375', '#762952', '#ef846e'],
-  'codestyle-visual': ['#341d6e', '#8e347a', '#eea7bd'],
-  branches: ['#063c2d', '#1c7c52', '#b3e3b8'],
-  web: ['#4f1f0c', '#aa5226', '#f2be7a'],
-  constellation: ['#181554', '#4e449c', '#cac5f6'],
-  'message-thread': ['#12346e', '#2661b8', '#89bdf8'],
-  payments: ['#3d2b22', '#7a5842', '#eec08e'],
-  'map-journey': ['#104141', '#2c766e', '#eeb87a'],
-  notifications: ['#132b54', '#2d5794', '#9bcfff'],
+  ship: ['#0756c7', '#00b5dd', '#ffb34e'],
+  'ship-visual': ['#244bd2', '#924be0', '#ff887c'],
+  fisheye: ['#3b5a8c', '#a21559', '#9e5a38'],
+  visual: ['#007b64', '#10bb9e', '#f4d074'],
+  'fisheye-visual': ['#77716a', '#c49a32', '#a67a26'],
+  codestyle: ['#153d9d', '#267bdd', '#f99554'],
+  'codestyle-visual': ['#5726b4', '#ad4deb', '#ff8cc4'],
+  ink: ['#651d42', '#c64260', '#f7a183'],
+  'book-writing': ['#86532c', '#ca9a59', '#ffe0a0'],
+  'handwriting-pen': ['#a34a35', '#df9664', '#ffe2a3'],
+  branches: ['#086244', '#18ae78', '#95efc2'],
+  web: ['#8b401d', '#db8a36', '#ffd18b'],
+  'traumatizing-spider': ['#481c37', '#86343e', '#ed743f'],
+  constellation: ['#32248f', '#784cd0', '#8ed4ff'],
+  'orbit-360': ['#4331b7', '#2b8cd7', '#ef72e1'],
+  'message-thread': ['#174fac', '#3e9be5', '#b7acff'],
+  payments: ['#62234d', '#bc6886', '#f9d7a1'],
+  'map-journey': ['#007c87', '#17b3b1', '#e8c178'],
+  notifications: ['#2458d5', '#8557e7', '#78e8f4'],
 };
 
 const demoStyleCache = new Map<string, DynamicPalette>();
