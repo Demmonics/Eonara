@@ -57,7 +57,7 @@ def main():
         sock.bind(("127.0.0.1", args.port))
     exe = args.exe.resolve()
     profile = Path(tempfile.mkdtemp(prefix="eonara-release-", dir=Path(
-        os.environ["LOCALAPPDATA"])/"Temp/eonara-qa"))
+        os.environ["LOCALAPPDATA"])/"Temp/opencode"))
     for name in ("roaming","local","webview"):
         (profile/name).mkdir()
     env = {**os.environ, "APPDATA":str(profile/"roaming"), "LOCALAPPDATA":str(profile/"local"),

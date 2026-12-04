@@ -95,7 +95,7 @@ def main():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 14629))
     profile = Path(tempfile.mkdtemp(prefix="eonara-stability-", dir=Path(
-        os.environ["LOCALAPPDATA"]) / "Temp/eonara-qa"))
+        os.environ["LOCALAPPDATA"]) / "Temp/opencode"))
     for name in ["roaming", "local", "webview"]:
         (profile / name).mkdir()
     env = {**os.environ, "APPDATA": str(profile / "roaming"),

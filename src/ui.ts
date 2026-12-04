@@ -4,6 +4,8 @@ import { GENERATED_CAPTION_BADGE } from './lyrics';
 import { demoDuration, demoName } from './demo';
 import { formatTransportTime, projectTransport } from './transport';
 import { decodeGradientPreset } from './color/gradientState';
+import { normalizeOrbit, orbitDefaults, orbitPresets, orbitNumbers, exportOrbit } from './color/liquidOrbit';
+import { orbitControls } from './color/liquidOrbitControls';
 import { readableInk } from './color/materials';
 import { normalizeHex } from './color/oklab';
 import { demoStylePalette } from './color/palette';
@@ -58,6 +60,7 @@ const illustrationPlacements = [['auto','Automatic composition'],['left','Left']
 const modeOptions = [
   ['atmospheric', 'Atmospheric'], ['liquid-glass', 'Liquid Glass'], ['artwork', 'Blurred album artwork'],
   ['mesh', 'Mesh gradient'], ['zen', 'Zen harmonic gradient'], ['minimal', 'Minimal'], ['manual', 'Manual'],
+  ['liquid-orbit', 'Liquid Orbit'],
 ];
 const qualityNames: Record<string, string> = {
   word: 'Word-level synchronized',
@@ -277,6 +280,23 @@ export class WorkspaceUi {
     if (action === 'close-panel') { this.hidePanel(); return; }
     if (action === 'about') { this.showAbout(); return; }
     if (action === 'close-about') { this.hideAbout(); return; }
+    if (action.startsWith('orbit-')) {
+      const s = this.data.settings;
+      if (action === 'orbit-save') {
+        this.handlers.setting('liquidOrbitCustom', normalizeOrbit(s.liquidOrbit));
+        this.notice('Liquid Orbit custom preset saved locally.');
+      } else if (action === 'orbit-export') {
+        const url = URL.createObjectURL(new Blob([exportOrbit(s.liquidOrbit)], { type: 'application/json' }));
+        const a = document.createElement('a'); a.href = url; a.download = 'liquid-orbit.json'; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } else {
+        const value = action === 'orbit-reset' ? orbitDefaults :
+          action === 'orbit-load' ? s.liquidOrbitCustom : orbitPresets[target.dataset.value ?? ''];
+        if (!value) { this.notice('Save a Liquid Orbit preset first.'); return; }
+        this.handlers.setting('liquidOrbit', normalizeOrbit(value));
+      }
+      this.#renderPanel(true); return;
+    }
     if (action === 'gallery-prev') { this.#scrollGallery(-1); return; }
     if (action === 'gallery-next') { this.#scrollGallery(1); return; }
     if (action === 'expand') {
@@ -367,6 +387,15 @@ export class WorkspaceUi {
   }
   #input(event: Event) {
     const target = event.target;
+    if ((target instanceof HTMLInputElement || target instanceof HTMLSelectElement) && target.dataset.orbit) {
+      const key = target.dataset.orbit;
+      const value = target instanceof HTMLInputElement ? target.valueAsNumber : target.value;
+      const next = normalizeOrbit({ ...this.data.settings.liquidOrbit, [key]: value });
+      this.handlers.setting('liquidOrbit', next);
+      const output = this.host.querySelector<HTMLOutputElement>(`[data-orbit-output="${key}"]`);
+      if (output && key in orbitNumbers) output.value = `${value}${orbitNumbers[key as keyof typeof orbitNumbers][4]}`;
+      return;
+    }
     if (target instanceof HTMLSelectElement && target.hasAttribute('data-zen-point')) {
       if (event.type === 'change') {
         this.#zenSelected = Number(target.value); this.#renderPanel(true);
@@ -503,6 +532,7 @@ export class WorkspaceUi {
       case 'aesthetics':
         content = `${toggle('Match album artwork','matchArt',s)}${select('Background','mode',s,modeOptions)}
           ${s.mode === 'zen' ? this.#renderZenEditor(s) : ''}
+          ${s.mode === 'liquid-orbit' ? orbitControls(s.liquidOrbit, s.developerMode) : ''}
           <div class="swatches" aria-label="Current palette">${this.data.palette.map(x => `<i style="background:${escapeHtml(x)}" title="${escapeHtml(x)}"></i>`).join('')}</div>
           <div class="panel-buttons"><button class="pill" data-action="lock-palette">${s.paletteLocked ? 'Unlock palette' : 'Lock palette'}</button><button class="pill" data-action="save-palette">Save preset</button><button class="pill" data-action="load-palette">Load preset</button><button class="pill" data-action="reset-palette">Restore automatic</button></div>
           <details><summary>Scene variants</summary>
@@ -518,8 +548,8 @@ export class WorkspaceUi {
             ${range('Highlight shoulder','highlightShoulder',s,0,150)}${range('Brightness','brightness',s,50,140)}
             ${range('Background darkness','darkness',s,0,100)}${range('Glass opacity','glass',s,15,100)}
             ${range('Vignette','vignette',s,0,100)}
-            ${range('Glass tint','tint',s,0,100)}${range('Background motion','backgroundMotion',s,0,100)}
-            ${range('Grain','grain',s,0,100)}${range('Background blur','blur',s,0,100)}
+            ${range('Glass tint','tint',s,0,100)}${s.mode === 'liquid-orbit' ? '' : range('Background motion','backgroundMotion',s,0,100)}
+            ${range('Grain','grain',s,0,100)}${s.mode === 'liquid-orbit' ? '' : range('Background blur','blur',s,0,100)}
             ${range('Palette transition','transition',s,0,2000,50,' ms')}${range('Lyric contrast','contrast',s,0,100)}
             ${range('Animation intensity','intensity',s,0,180)}${range('Motion speed','motionSpeed',s,50,170)}
             ${range('Motion blur','motionBlur',s,0,100)}${range('Overlay backdrop','backdrop',s,0,100)}
@@ -587,13 +617,16 @@ export class WorkspaceUi {
     if (!force && this.#panel !== 'diagnostics') {
       this.updateSwatches(); return;
     }
-    const scroll = panel.scrollTop, expanded = el<HTMLDetailsElement>(panel, 'details')?.open;
+    const scroll = panel.scrollTop;
+    const expanded = new Map(Array.from(panel.querySelectorAll('details'), d => [d.querySelector('summary')?.textContent ?? '', d.open]));
     panel.dataset.panel = this.#panel;
     panel.setAttribute('aria-label', title);
     this.#panelContent = content;
     panel.innerHTML = `<div class="panel-title"><h2>${escapeHtml(title)}</h2>${button('Close panel','close-panel','close','flat')}</div><div class="panel-body">${content}</div>`;
-    const details = el<HTMLDetailsElement>(panel, 'details');
-    if (details && expanded) details.open = true;
+    for (const details of panel.querySelectorAll('details')) {
+      const saved = expanded.get(details.querySelector('summary')?.textContent ?? '');
+      if (saved !== undefined) details.open = saved;
+    }
     panel.scrollTop = scroll;
     this.#positionPanel();
     if (this.#panel === 'aesthetics') this.#bindZenCanvas();

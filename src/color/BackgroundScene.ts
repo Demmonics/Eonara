@@ -12,14 +12,19 @@ import {
   Texture,
   Vector2,
   Vector4,
+  type WebGLRenderer,
 } from 'three';
 import { isArtworkDataUrl } from './artwork';
 import { backgroundFragment, backgroundVertex } from './backgroundShaders';
+import { liquidOrbitFragment } from './liquidOrbitShaders';
+import { OrbitArtwork } from './OrbitArtwork';
+import { OrbitBlur } from './OrbitBlur';
+import { normalizeOrbit, orbitDefaults, type LiquidOrbitSettings } from './liquidOrbit';
 import { clamp } from './oklab';
 import type { DynamicPalette } from './palette';
 import { defaultPalette } from './palette';
 
-export type BackgroundMode = 'atmospheric' | 'liquid-glass' | 'blurred-art' | 'artwork' | 'mesh' | 'zen' | 'minimal' | 'manual';
+export type BackgroundMode = 'atmospheric' | 'liquid-glass' | 'blurred-art' | 'artwork' | 'mesh' | 'zen' | 'minimal' | 'manual' | 'liquid-orbit';
 
 export interface ZenPointInput {
   readonly x: number;
@@ -51,6 +56,8 @@ export interface BackgroundSettings {
   readonly zenRotation?: number;
   readonly vignette?: number;
   readonly demoQuad?: readonly [string, string, string, string];
+  readonly liquidOrbit?: LiquidOrbitSettings;
+  readonly paused?: boolean;
 }
 
 export const defaultBackgroundSettings = Object.freeze({
@@ -71,7 +78,7 @@ export const defaultBackgroundSettings = Object.freeze({
 } satisfies BackgroundSettings);
 
 const modeIndex: Record<BackgroundMode, number> = {
-  atmospheric: 0, 'liquid-glass': 1, 'blurred-art': 2, artwork: 2, mesh: 3, zen: 4, minimal: 5, manual: 6,
+  atmospheric: 0, 'liquid-glass': 1, 'blurred-art': 2, artwork: 2, mesh: 3, zen: 4, minimal: 5, manual: 6, 'liquid-orbit': 7,
 };
 
 const control = (value: number | undefined, fallback: number) =>
@@ -108,6 +115,10 @@ export class BackgroundScene {
     uZenBlend: { value: 0 },
     uZenRotation: { value: 0 },
     uVignette: { value: 0.72 },
+    uOrbitOld: { value: this.placeholder as Texture }, uOrbitNew: { value: this.placeholder as Texture },
+    uOrbitMix: { value: 1 }, uOrbitAngle: { value: 0 }, uOrbitClock: { value: 0 },
+    uOrbitGeometry: { value: new Vector4(1.12, .5, .5, .055) },
+    uOrbitFlow: { value: new Vector4(.115, 2.3, .095, 0) },
   };
   private readonly geometry = new PlaneGeometry(2, 2);
   private readonly material = new ShaderMaterial({
@@ -119,6 +130,11 @@ export class BackgroundScene {
     toneMapped: false,
   });
   private readonly panel = new Mesh(this.geometry, this.material);
+  private orbitMaterial?: ShaderMaterial;
+  private orbitArtwork?: OrbitArtwork;
+  private orbitBlur?: OrbitBlur;
+  private orbitConfigInput?: LiquidOrbitSettings;
+  private orbitConfig: Readonly<LiquidOrbitSettings> = orbitDefaults;
   private currentPalette?: DynamicPalette;
   private currentDemoQuadKey = '';
   private currentZenPoints?: BackgroundSettings['zenPoints'];
@@ -151,7 +167,35 @@ export class BackgroundScene {
     u.uMode.value = modeIndex[mode] ?? 0;
     const step = this.lastTimeMs === undefined ? 0 : clamp(timeMs - this.lastTimeMs, 0, 48);
     this.lastTimeMs = timeMs;
-    if (!settings.reducedMotion && mode !== 'minimal' && mode !== 'manual') {
+    if (mode === 'liquid-orbit') {
+      const orbit = this.resolveOrbit(settings.liquidOrbit);
+      this.orbitMaterial ??= new ShaderMaterial({
+        uniforms: this.uniforms, vertexShader: backgroundVertex, fragmentShader: liquidOrbitFragment,
+        depthTest: false, depthWrite: false, toneMapped: false,
+      });
+      this.panel.material = this.orbitMaterial;
+      this.orbitArtwork ??= new OrbitArtwork(this.onInvalidate);
+      this.orbitArtwork.update(settings.artworkDataUrl, timeMs, orbit.transitionMs, !!settings.reducedMotion);
+      u.uOrbitOld.value = this.orbitArtwork.old; u.uOrbitNew.value = this.orbitArtwork.incoming;
+      u.uOrbitMix.value = this.orbitArtwork.mix;
+      const moving = !settings.reducedMotion && (!settings.paused || orbit.pause === 'continue');
+      const dt = moving ? step * .001 * orbit.speed * control(settings.motion, defaults.motion) : 0;
+      u.uOrbitClock.value += dt;
+      u.uOrbitAngle.value = (u.uOrbitAngle.value + dt * orbit.rotationSpeed * Math.PI / 180 *
+        (orbit.direction === 'clockwise' ? 1 : -1)) % (Math.PI * 2);
+      u.uOrbitGeometry.value.set(orbit.scale, orbit.centerX, orbit.centerY, orbit.orbital);
+      u.uOrbitFlow.value.set(orbit.treatment === 'fluid' ? orbit.warpStrength : 0,
+        orbit.warpFrequency, orbit.blurRadius, orbit.exposure);
+    } else {
+      this.panel.material = this.material;
+      if (this.orbitArtwork) {
+        this.orbitArtwork.dispose(); this.orbitArtwork = undefined;
+        this.orbitBlur?.dispose(); this.orbitBlur = undefined;
+        u.uOrbitOld.value = u.uOrbitNew.value = this.placeholder;
+      }
+    }
+    if (!settings.reducedMotion && mode !== 'minimal' && mode !== 'manual' &&
+      (mode !== 'liquid-orbit' || ((!settings.paused || settings.liquidOrbit?.pause === 'continue') && (settings.liquidOrbit?.speed ?? 1) > 0))) {
       u.uTime.value += step * 0.001 * control(settings.motion, defaults.motion);
     }
     u.uIntensity.value = control(settings.intensity, defaults.intensity);
@@ -223,19 +267,51 @@ export class BackgroundScene {
     }
   }
 
+  /** Prepare the Orbit-only cached blur in the caller's existing WebGL context.
+   * Call after update and before rendering scene. No-op for every legacy mode.
+   */
+  prepare(renderer: WebGLRenderer): void {
+    if (this.disposed || !this.orbitArtwork || this.frameSettings.mode !== 'liquid-orbit') return;
+    const config = this.resolveOrbit(this.frameSettings.liquidOrbit);
+    this.orbitBlur ??= new OrbitBlur(renderer);
+    this.orbitBlur.prepare(renderer, this.orbitArtwork.old, this.orbitArtwork.incoming,
+      config.blurRadius, config.quality === 'fine');
+    this.uniforms.uOrbitOld.value = this.orbitBlur.old;
+    this.uniforms.uOrbitNew.value = this.orbitBlur.next;
+  }
+
+  contextRestored(): void { this.orbitBlur?.invalidate(); }
+
   /** Whether another frame would change. Texture loading invalidates via the constructor callback. */
   isAnimated(settings: BackgroundSettings = this.frameSettings): boolean {
     if (this.disposed || settings.reducedMotion) return false;
     const mode = settings.mode ?? defaultBackgroundSettings.mode;
+    if (mode === 'liquid-orbit') {
+      const orbit = this.resolveOrbit(settings.liquidOrbit);
+      return !!this.orbitArtwork?.transitioning || (orbit.speed > 0 &&
+        control(settings.motion, defaultBackgroundSettings.motion) > 0 &&
+        (!settings.paused || orbit.pause === 'continue') &&
+        (orbit.rotationSpeed > 0 || orbit.orbital > 0 || (orbit.treatment === 'fluid' && orbit.warpStrength > 0)));
+    }
     if (mode === 'minimal' || mode === 'manual') return false;
     return control(settings.motion, defaultBackgroundSettings.motion) > 0
       || (isArtMode(mode) && !!this.loadedTexture && this.uniforms.uArtWeight.value < 1);
+  }
+
+  private resolveOrbit(input?: LiquidOrbitSettings): Readonly<LiquidOrbitSettings> {
+    if (input !== this.orbitConfigInput) {
+      this.orbitConfigInput = input;
+      this.orbitConfig = input ? normalizeOrbit(input) : orbitDefaults;
+    }
+    return this.orbitConfig;
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.releaseArtwork();
+    this.orbitArtwork?.dispose(); this.orbitMaterial?.dispose();
+    this.orbitBlur?.dispose();
     this.placeholder.dispose();
     this.geometry.dispose();
     this.material.dispose();

@@ -18,7 +18,12 @@ pub fn main_fullscreen(
     monitor: Option<String>,
 ) -> Result<bool, String> {
     if window.label() != "main" { return Err("Main window only.".into()); }
-    if !enabled { restore(&window)?; return Ok(false); }
+    // Reassert Tao visibility as well as HWND visibility. External SW_RESTORE
+    // does not update Tao window flags after close-to-tray. Fullscreen applies
+    // those flags again and would otherwise hide the restored HWND.
+    window.show().map_err(|e| e.to_string())?;
+    window.unminimize().map_err(|e| e.to_string())?;
+    if !enabled { restore(&window)?; window.show().map_err(|e| e.to_string())?; return Ok(false); }
     let state = window.state::<Fullscreen>();
     // Window calls synchronously dispatch resize/focus events on Windows.
     // reconcile() reads this state from those callbacks: never hold its mutex
@@ -49,6 +54,7 @@ pub fn main_fullscreen(
         if placement.maximized { let _ = window.maximize(); }
         return Err(e.to_string());
     }
+    window.show().map_err(|e| e.to_string())?;
     *state.0.lock().map_err(|_| "Fullscreen state unavailable.")? = Some(placement);
     let _ = window.emit("main_fullscreen_changed", true);
     Ok(true)

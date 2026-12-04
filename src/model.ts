@@ -4,6 +4,7 @@ import { normalizePoints, parseBlend, parseRotation } from './color/gradientStat
 import type { GradientPoint, ZenBlendMode } from './color/gradientState';
 import type { IllustrationMode } from './motion/types';
 import { parseArtMode, parsePlacement } from './illustrations/registry';
+import { normalizeOrbit, orbitDefaults, type LiquidOrbitSettings } from './color/liquidOrbit';
 
 export interface CueWord { startMs: number; endMs: number; text: string; timingOrigin?: 'source-word' | 'estimated' | 'generated-asr' }
 export interface CueLine extends CueWord { words?: CueWord[] }
@@ -23,7 +24,7 @@ export interface MediaSession {
 }
 export interface MediaSnapshot { sessions: MediaSession[]; activeId?: string | null; revision?: number; error?: string }
 export interface Artwork { dataUrl: string; hash: string }
-export type BackgroundMode = 'atmospheric' | 'liquid-glass' | 'artwork' | 'mesh' | 'zen' | 'minimal' | 'manual';
+export type BackgroundMode = 'atmospheric' | 'liquid-glass' | 'artwork' | 'mesh' | 'zen' | 'minimal' | 'manual' | 'liquid-orbit';
 
 export type { GradientPoint, ZenBlendMode } from './color/gradientState';
 export type { IllustrationMode } from './motion/types';
@@ -72,6 +73,8 @@ export const defaults = {
   zenAuto: true,
   zenRotation: 0,
   vignette: 72,
+  liquidOrbit: { ...orbitDefaults },
+  liquidOrbitCustom: null as LiquidOrbitSettings | null,
 };
 export type Settings = typeof defaults;
 const settingsKey = 'lyricmotion.settings.v1';
@@ -87,6 +90,8 @@ export function loadSettings(): Settings {
       zenAuto:typeof parsed.zenAuto === 'boolean' ? parsed.zenAuto : !custom,
       liveCaptions: typeof parsed.liveCaptions === 'boolean' ? parsed.liveCaptions : false,
       developerMode: typeof parsed.developerMode === 'boolean' ? parsed.developerMode : false,
+      liquidOrbit: normalizeOrbit(parsed.liquidOrbit),
+      liquidOrbitCustom: parsed.liquidOrbitCustom ? normalizeOrbit(parsed.liquidOrbitCustom) : null,
       illustrationMode: parseIllustrationMode(parsed.illustrationMode),
       ambientIllustrationMode: parseArtMode(parsed.ambientIllustrationMode, 'filled'),
       illustrationPlacement: parsePlacement(parsed.illustrationPlacement),

@@ -9,7 +9,11 @@ export interface RawCue {
 }
 
 export function timedResult(raw: RawCue[], durationMs?: number): LyricsResult {
-  const cues = raw.sort((a, b) => a.startMs - b.startMs)
+  // Copy before sorting. Equal-start and overlapping cues are legitimate
+  // translations/duets; preserve stable source order and authentic boundaries.
+  const cues = raw.filter(c => Number.isFinite(c.startMs) && c.startMs >= 0
+    && (c.endMs === undefined || (Number.isFinite(c.endMs) && c.endMs > c.startMs)))
+    .sort((a, b) => a.startMs - b.startMs)
   let nextStart = Infinity
   const lines = cues.map((cue, i) => {
     const { startMs, text } = cue
@@ -19,8 +23,10 @@ export function timedResult(raw: RawCue[], durationMs?: number): LyricsResult {
     const line = lines[i]!
     if (lines[i + 1] && lines[i + 1]!.startMs > line.startMs) nextStart = lines[i + 1]!.startMs
     const cue = cues[i]!
-    const wordBoundary = cue.words?.reduce((last, word) => Math.max(last, word.endMs ?? word.startMs + 1), line.startMs)
-    const inferred = Number.isFinite(nextStart) ? nextStart : (durationMs ?? 0) > line.startMs ? durationMs! : line.startMs + 4000
+    const wordBoundary = cue.words?.reduce((last, word) => Number.isFinite(word.startMs) && word.startMs >= line.startMs
+      && (word.endMs === undefined || (Number.isFinite(word.endMs) && word.endMs > word.startMs))
+      ? Math.max(last, word.endMs ?? word.startMs + 1) : last, line.startMs)
+    const inferred = Number.isFinite(nextStart) ? nextStart : Number.isFinite(durationMs) && (durationMs ?? 0) > line.startMs ? durationMs! : line.startMs + 4000
     line.endMs = cue.endMs ?? Math.max(inferred, wordBoundary ?? 0)
   }
   const visible = lines.filter(({ text }) => text.trim()).map(({ i, ...line }) => {

@@ -1,0 +1,81 @@
+{
+  "timestamp": 1796374718.5753632,
+  "processes": [
+    {
+      "pid": 23600,
+      "role": "rust-host",
+      "private_bytes": 11751424,
+      "private_working_set_bytes": 8613888,
+      "commit_bytes": 11751424,
+      "working_set_bytes": 42860544
+    },
+    {
+      "pid": 28660,
+      "role": "webview2-browser",
+      "private_bytes": 42573824,
+      "private_working_set_bytes": 32460800,
+      "commit_bytes": 42573824,
+      "working_set_bytes": 146956288
+    },
+    {
+      "pid": 34732,
+      "role": "webview2-crashpad-handler",
+      "private_bytes": 3649536,
+      "private_working_set_bytes": 2109440,
+      "commit_bytes": 3649536,
+      "working_set_bytes": 15826944
+    },
+    {
+      "pid": 3160,
+      "role": "webview2-gpu-process",
+      "private_bytes": 273883136,
+      "private_working_set_bytes": 238714880,
+      "commit_bytes": 273883136,
+      "working_set_bytes": 305582080
+    },
+    {
+      "pid": 19612,
+      "role": "webview2-utility",
+      "private_bytes": 12644352,
+      "private_working_set_bytes": 7127040,
+      "commit_bytes": 12644352,
+      "working_set_bytes": 44969984
+    },
+    {
+      "pid": 18780,
+      "role": "webview2-utility",
+      "private_bytes": 7770112,
+      "private_working_set_bytes": 2883584,
+      "commit_bytes": 7770112,
+      "working_set_bytes": 21430272
+    },
+    {
+      "pid": 27268,
+      "role": "webview2-renderer",
+      "private_bytes": 104796160,
+      "private_working_set_bytes": 88379392,
+      "commit_bytes": 104796160,
+      "working_set_bytes": 170291200
+    },
+    {
+      "pid": 32780,
+      "role": "webview2-renderer",
+      "private_bytes": 73117696,
+      "private_working_set_bytes": 61808640,
+      "commit_bytes": 73117696,
+      "working_set_bytes": 128663552
+    }
+  ],
+  "totals": {
+    "private_bytes": 530186240,
+    "private_working_set_bytes": 442097664,
+    "commit_bytes": 530186240
+  },
+  "errors": [],
+  "notes": [
+    "Windows private_bytes and pagefile commit are overlapping counters: do not add them.",
+    "Working sets include shared pages; no tree working-set total is reported.",
+    "GPU memory and JS/DOM/cache breakdown are separate attribution, not additive to private commit.",
+    "Renderer command-line type does not identify main versus overlay; CDP/native mapping required."
+  ]
+}

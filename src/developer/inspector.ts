@@ -137,6 +137,7 @@ export class DeveloperInspector {
     const select=this.el<HTMLSelectElement>('presets')
     select.replaceChildren(new Option('Current unsaved tuning',''),
       ...this.store.data.presets.filter(p=>p.styleId===this.style).map(p=>new Option(p.name,p.id)))
+    if(!this.store.data.presets.some(p=>p.id===this.selected&&p.styleId===this.style))this.selected=''
     select.value=this.selected
   }
   private onInput(event:Event) {
@@ -177,6 +178,7 @@ export class DeveloperInspector {
       if(p)this.set({...this.values(),...p.values})
     }else if(dev==='presets'){
       const p=this.store.data.presets.find(p=>p.id===input.value&&p.styleId===this.style)
+      this.selected=p?.id??''
       if(p){this.store.set(this.style,p.values);this.selected=p.id;this.el<HTMLInputElement>('name').value=p.name;this.factory=false
         this.el<HTMLSelectElement>('comparison').value='custom';this.refresh()}
     }else if(dev==='name'){try{this.refresh()}catch{/* incomplete name is allowed while typing */}}
@@ -193,6 +195,11 @@ export class DeveloperInspector {
     }catch(ex){this.status(String(ex))}
   }
   private async action(name:string) {
+    const selected=this.store.data.presets.find(p=>p.id===this.selected&&p.styleId===this.style
+      &&p.id===this.el<HTMLSelectElement>('presets').value)
+    if(['delete','rename','duplicate'].includes(name)&&!selected){
+      this.selected='';this.presets();this.status('Select a custom preset first.');return
+    }
     if(name==='disable'){this.disable();return}
     if(name==='play'){
       if(this.mode==='follow'){this.mode='inspect';this.playing=false}
@@ -205,7 +212,7 @@ export class DeveloperInspector {
       this.el<HTMLSelectElement>('source').value=this.mode
     }else if(name==='restore'){this.set({});this.build();this.status('Factory values restored for this animation; custom presets preserved.')}
     else if(name==='save'||name==='duplicate'){
-      const p=this.store.save(this.style,this.el<HTMLInputElement>('name').value+(name==='duplicate'?' copy':''),this.current())
+      const p=this.store.save(this.style,this.el<HTMLInputElement>('name').value+(name==='duplicate'?' copy':''),name==='duplicate'?selected!.values:this.current())
       this.selected=p.id;this.el<HTMLInputElement>('name').value=p.name;this.presets();this.status('Custom preset saved locally.')
     }else if(name==='rename'){
       this.store.rename(this.selected,this.el<HTMLInputElement>('name').value);this.presets();this.status('Custom preset renamed.')

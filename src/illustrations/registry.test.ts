@@ -112,6 +112,19 @@ describe('licensed semantic artwork', () => {
       }
       expect(artCacheStats().decoded).toBeLessThanOrEqual(64)
       expect(artCacheStats().evictions).toBeGreaterThan(0)
+      // Count alone permits 64 large decoded images: exercise the independent byte cap.
+      const previousEvictions = artCacheStats().evictions
+      for (const a of artAssets.slice(800, 816)) requestArt(a)
+      for (let i = 0; i < images.length; i++) {
+        if (!images[i].onload) continue
+        images[i].naturalWidth = 2048
+        images[i].naturalHeight = 2048
+        images[i].onload?.()
+      }
+      await waitForArt()
+      expect(artCacheStats().decodedBytes).toBeLessThanOrEqual(artCacheStats().maxDecodedBytes)
+      expect(artCacheStats().evictions).toBeGreaterThan(previousEvictions)
+
       expect(images.every(i => i.src.startsWith('http://127.0.0.1:1465/illustrations/'))).toBe(true)
       const before = images.length
       requestArt({ ...artAssets[0], id: 'untrusted', path: 'https://example.com/evil.svg' })

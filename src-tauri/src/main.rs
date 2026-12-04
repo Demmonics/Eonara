@@ -18,7 +18,15 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 const RECOVERY_SHORTCUT: &str = "Ctrl+Alt+Shift+L";
 
 fn main() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Explicit WebView2 QA profiles are intentionally isolated. Normal launches
+    // register the supported single-instance plugin before any other plugin.
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            activate_main(app);
+        }));
+    }
+    builder
         .manage(captions::Captions::default())
         .manage(media::Media::default())
         .manage(overlay::Overlay::default())
@@ -55,12 +63,7 @@ fn main() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                            let _ = window.emit("native_visibility", true);
-                        }
+                        activate_main(app);
                     }
                     "toggle" => overlay::toggle(app),
                     "recover" => overlay::recover(app),
@@ -123,4 +126,14 @@ fn main() {
 
 fn tray_icon() -> Image<'static> {
     Image::new_owned(include_bytes!("../icons/tray-32x32.rgba").to_vec(), 32, 32)
+}
+
+// Use Tauri APIs so native HWND visibility and backend flags agree.
+fn activate_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let _ = window.emit("native_visibility", true);
+    }
 }

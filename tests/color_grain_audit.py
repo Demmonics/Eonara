@@ -307,8 +307,8 @@ def build_fixture_url(base_url: str, stage_only: bool = True, dpr: float = 1.0) 
 
 
 def run_audit(args) -> dict:
-    verci_dir = Path(args.verci_dir) if args.verci_dir else None
-    verci_metrics = measure_verci(verci_dir) if verci_dir and verci_dir.exists() else {}
+    verci_dir = Path(args.verci_dir)
+    verci_metrics = measure_verci(verci_dir) if verci_dir.exists() else {}
 
     out_dir = args.out
     (out_dir / "styles").mkdir(parents=True, exist_ok=True)
@@ -525,7 +525,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument(
         "--verci-dir",
-        default=None,
+        default=str(Path(__file__).resolve().parents[1] / "research/verci/frames"),
     )
     args = parser.parse_args()
     report = run_audit(args)

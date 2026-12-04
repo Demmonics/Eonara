@@ -20,6 +20,26 @@ try {
       $env:PATH = "$vc\bin;$kits\bin\$($sdk.Name)\x64;$env:PATH"
     }
   }
+  if ($Mode -eq 'release') {
+    # Process-local reproducible remapping, including toolchain/registry panic sites.
+    # Map both separators: dependency source paths may use either spelling.
+    $remapRoots = @(
+      @{ From = (Get-Location).Path; To = '/eonara' },
+      @{ From = (& rustc --print sysroot); To = '/rust-toolchain' },
+      @{ From = $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }); To = '/cargo' },
+      @{ From = $env:USERPROFILE; To = '/user' }
+    )
+    if (-not $env:CARGO_ENCODED_RUSTFLAGS) {
+      $env:CARGO_ENCODED_RUSTFLAGS = (($env:RUSTFLAGS -split '\s+' | Where-Object { $_ }) -join [char]31)
+    }
+    foreach ($root in $remapRoots) {
+      foreach ($source in @($root.From, $root.From.Replace('\','/')) | Select-Object -Unique) {
+        $flag = "--remap-path-prefix=$source=$($root.To)"
+        if ($env:CARGO_ENCODED_RUSTFLAGS) { $env:CARGO_ENCODED_RUSTFLAGS += [char]31 }
+        $env:CARGO_ENCODED_RUSTFLAGS += $flag
+      }
+    }
+  }
   if ($Mode -eq 'check') { cargo check --manifest-path src-tauri/Cargo.toml }
   elseif ($Mode -eq 'build') { cargo build --manifest-path src-tauri/Cargo.toml }
   elseif ($Mode -eq 'dev') { npm.cmd run tauri -- dev }

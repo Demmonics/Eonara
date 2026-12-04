@@ -26,7 +26,7 @@ def main():
     with socket.socket() as port:
         port.bind(("127.0.0.1", args.port))  # Refuse to attach to any existing process.
     profile = Path(tempfile.mkdtemp(prefix="eonara-native-", dir=Path(
-        os.environ["LOCALAPPDATA"]) / "Temp/eonara-qa"))
+        os.environ["LOCALAPPDATA"]) / "Temp/opencode"))
     env = {**os.environ, "APPDATA": str(profile / "roaming"),
            "LOCALAPPDATA": str(profile / "local"),
            "WEBVIEW2_USER_DATA_FOLDER": str(profile / "webview"),

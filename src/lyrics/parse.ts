@@ -4,9 +4,12 @@ import { parseTtml } from './ttml'
 import { plainResult } from './timing'
 import { unavailable, type LyricsFormat, type LyricsResult } from './types'
 
+export const MAX_LYRIC_BYTES = 256_000
+export const LYRIC_SIZE_ERROR = 'Lyric text exceeds the supported size (256,000 UTF-8 bytes).'
+
 /** Parses local or provider text. Untimed text stays untimed by default. */
 export function parseLyrics(source: string, format: LyricsFormat, options?: { durationMs?: number | undefined }): LyricsResult {
-  if (source.length > 256_000) return unavailable('Lyric text exceeds the supported size.')
+  if (new TextEncoder().encode(source).byteLength > MAX_LYRIC_BYTES) return unavailable(LYRIC_SIZE_ERROR)
   const durationMs = options?.durationMs
   const duration = Number.isFinite(durationMs) && durationMs! > 0 ? Math.round(durationMs!) : undefined
   const text = source.replace(/^\uFEFF/, '')

@@ -1,3 +1,4 @@
+import { MAX_LYRIC_BYTES, LYRIC_SIZE_ERROR } from './lyrics/parse';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/playfair-display';
 import './style.css';
@@ -69,6 +70,7 @@ const transition = new PaletteTransition(defaultPalette);
 const clock = new PlaybackClock();
 let demo = true;
 let paused = fixtureMode;
+let fixtureContinuous = false;
 let demoAnchor = performance.now();
 const initialFixtureTime = fixtureMode ? Number(searchParams.get('time')) : NaN;
 let demoPosition = Number.isFinite(initialFixtureTime) ? Math.max(0, initialFixtureTime) : 0;
@@ -452,11 +454,12 @@ async function importFile(file: File, target: 'font'|'lyrics') {
       await writeLocal(`font:${family}`,buffer);
       updateSetting('font',family); ui?.refreshPanel(); notify('Font imported locally.');
     } else {
-      if (file.size > 1_500_000) throw new Error('Lyrics files must be under 1.5 MB.');
+      if (file.size > MAX_LYRIC_BYTES) throw new Error(LYRIC_SIZE_ERROR);
+      if (!/\.(lrc|ttml|xml|ya?ml|txt)$/i.test(file.name)) throw new Error('Unsupported lyric format. Use LRC, TTML, XML, YAML or TXT.');
       const format = /\.lrc$/i.test(file.name) ? 'lrc' : /\.(ttml|xml)$/i.test(file.name) ? 'ttml' : /\.ya?ml$/i.test(file.name) ? 'lyricsfile' : 'plain';
       const importKey = key, importGeneration = generation;
       const result = parseLyrics(await file.text(), format);
-      if (!result.lines.length) throw new Error('The file did not contain usable lyrics.');
+      if (!result.lines.length) throw new Error(result.message || 'No lyrics in the file.');
       if (importKey) {
         await writeLocal(`lyrics:${importKey}`, result);
         if (importGeneration !== generation) { notify('Lyrics saved for the previous recording.'); return; }
@@ -612,11 +615,12 @@ function backdropSettings(curated = false) {
     : undefined;
   return {
     mode:settings.mode, saturation:settings.saturation/100, vibrance:settings.vibrance/100, highlightShoulder:settings.highlightShoulder/100, brightness:settings.brightness/100,
-    darkVeil:settings.darkness/100, motion:isReduced ? 0 : settings.backgroundMotion/100, grain:settings.grain/100,
+    darkVeil:settings.darkness/100, motion:isReduced ? 0 : settings.mode === 'liquid-orbit' ? 1 : settings.backgroundMotion/100, grain:settings.grain/100,
     blur:settings.blur/100, glass:settings.glass/100, tint:settings.tint/100, artworkDataUrl:artwork?.dataUrl,
     contrast:settings.contrast/100, reducedMotion:isReduced, vignette:settings.vignette/100,
     demoQuad,
     zenPoints:settings.zenPoints, zenBlendMode:settings.zenBlendMode, zenAuto:settings.zenAuto, zenRotation:settings.zenRotation,
+    liquidOrbit:settings.liquidOrbit, paused:demo ? paused : !session?.playing,
   };
 }
 function curatedDemo() {
@@ -667,8 +671,9 @@ function renderFrame(now: number, force = false) {
   renderer.setClearColor(effectiveOverlay ? 0x0a0c13 : 0x0b101a, effectiveOverlay ? settings.backdrop/100 : 1);
   renderer.clear();
   if (!effectiveOverlay) {
-    const bgTime = fixtureMode ? (fixtureBgTimeMs ?? 1200 + position * 0.5) : now;
+    const bgTime = fixtureMode && !fixtureContinuous ? (fixtureBgTimeMs ?? 1200 + position * 0.5) : now;
     background.update(w, h, bgTime, palette, s, renderer.getPixelRatio());
+    background.prepare(renderer);
     renderer.render(background.scene, background.camera);
     renderer.clearDepth();
   }
@@ -683,8 +688,9 @@ function renderFrame(now: number, force = false) {
   }
   ui?.tick(transport, !useDemo && !rehearsal);
   if (useDemo) { tone.tick(sourcePosition,!paused&&!developer?.independent); }
-  if (!overlay && !fixtureMode) requestGallery(now);
-  if (developer?.needsFrame||(!fixtureMode && (fading ||
+  if (!overlay && (!fixtureMode || fixtureContinuous)) requestGallery(now);
+  if (developer?.needsFrame||((!fixtureMode || fixtureContinuous) && (fading ||
+    (!effectiveOverlay && settings.mode === 'liquid-orbit' && background.isAnimated(s)) ||
     (!overlay && !developer?.independent && ((useDemo || rehearsal) ? !paused : !!session?.playing)) ||
     (overlay && onOverlay && lines.length > 0 && session?.playing)))) invalidate();
 }
@@ -692,11 +698,33 @@ function draw(now: number) {
   frameRequest = 0;
   if (!renderer || !background || !motion || document.hidden || !showing) return;
   const interval = 1000 / 60;
-  if (!fixtureMode && now + 0.5 < nextFrame) { invalidate(); return; }
+  if ((!fixtureMode || fixtureContinuous) && now + 0.5 < nextFrame) { invalidate(); return; }
   nextFrame = Math.max(now - interval, nextFrame || now) + interval;
   renderFrame(now);
 }
 let thumbRenderer: WebGLRenderer | undefined, thumbScene: MotionScene | undefined;
+let galleryReleaseTimer = 0;
+/** Keep copied, full-DPR card canvases; release the unused WebGL owner. */
+function releaseGallery() {
+  if (galleryWork) window.clearTimeout(galleryWork);
+  galleryWork = 0;
+  thumbScene?.dispose();
+  thumbScene = undefined;
+  thumbRenderer?.dispose();
+  thumbRenderer?.forceContextLoss();
+  thumbRenderer = undefined;
+  galleryDirty = true;
+  galleryIndex = 0;
+}
+function deferGalleryRelease() {
+  if (galleryWork) window.clearTimeout(galleryWork);
+  galleryWork = 0;
+  if (!galleryReleaseTimer && thumbRenderer) galleryReleaseTimer = window.setTimeout(() => {
+    galleryReleaseTimer = 0;
+    releaseGallery();
+  }, 30_000);
+}
+window.addEventListener('beforeunload', releaseGallery);
 function requestGallery(now = performance.now()) {
   if (!ui || document.hidden || !showing || galleryWork || (!galleryDirty && (paused || now - galleryAt < 300))) return;
   galleryWork = window.setTimeout(() => {
@@ -705,7 +733,9 @@ function requestGallery(now = performance.now()) {
     const visible = Array.from(root.querySelectorAll<HTMLElement>('.tile')).filter(n => {
       const r = n.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0 && r.right > 0 && r.left < innerWidth;
     });
-    if (!visible.length) return;
+    if (!visible.length) { deferGalleryRelease(); return; }
+    if (galleryReleaseTimer) window.clearTimeout(galleryReleaseTimer);
+    galleryReleaseTimer = 0;
     try {
       if (!thumbRenderer) {
         thumbRenderer = new WebGLRenderer({alpha:true,antialias:true,powerPreference:'low-power'});
@@ -790,7 +820,7 @@ try {
   motion = new MotionScene();
   background = new BackgroundScene(invalidate);
   renderer.domElement.addEventListener('webglcontextlost',event => {event.preventDefault(); ui?.error('Graphics device reset. Waiting to recover.');});
-  renderer.domElement.addEventListener('webglcontextrestored', () => { ui?.error(''); invalidate(); });
+  renderer.domElement.addEventListener('webglcontextrestored', () => { background?.contextRestored(); ui?.error(''); invalidate(); });
   new ResizeObserver(() => { invalidate(); markGallery(); }).observe(stage);
 } catch (ex) {
   console.error(ex); ui?.error('GPU rendering could not start. An accelerated WebGL 2 device is required.');
@@ -813,7 +843,7 @@ onSettingsChange(next => {
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { invalidate(); if (isTauri()) void refresh(); }
-  else tone.silence();
+  else { tone.silence(); deferGalleryRelease(); }
 });
 reduced.addEventListener('change', () => { pickPalette(); invalidate(); });
 if (isTauri()) {
@@ -824,6 +854,7 @@ if (isTauri()) {
     const applyNativeVisibility = (visible: boolean) => {
       showing = visible;
       if (!visible) {
+        deferGalleryRelease();
         if (frameRequest) cancelAnimationFrame(frameRequest);
         frameRequest = 0;
         tone.silence();
@@ -983,6 +1014,17 @@ if (fixtureMode) {
     updateUi();
   };
   (window as unknown as { __lyricFixture: unknown }).__lyricFixture = {
+    setContinuous: (enabled: boolean) => {
+      fixtureContinuous = Boolean(enabled);
+      invalidate();
+    },
+    // Explicit local QA hook. Only exists behind ?fixture=; never patches IPC.
+    setArtwork: async (dataUrl: string | null) => {
+      if (dataUrl !== null && (!/^data:image\/(png|jpeg|webp);base64,/.test(dataUrl) || dataUrl.length > 2_800_000))
+        throw new Error('Fixture artwork must be a bounded local PNG, JPEG or WebP data URL.');
+      artwork = dataUrl === null ? null : { dataUrl, hash: `fixture:${dataUrl}` };
+      invalidate();
+    },
     sceneCases: () => ({
       variants:sceneVariantCases,
       worlds:mapWorlds.map(w=>({id:w.id,name:w.name})),

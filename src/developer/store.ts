@@ -32,18 +32,34 @@ export class MotionPresetStore {
       if(!raw)return
       if(raw.length>1_000_000)throw new Error('Motion storage is too large.')
       const d:unknown=JSON.parse(raw)
-      if(!object(d)||d.version!==1||!object(d.overrides)||!Array.isArray(d.presets)||d.presets.length>128)
+      if(!object(d)||d.version!==1)
         throw new Error('Unsupported motion storage.')
+      let pruned=!object(d.overrides)||!Array.isArray(d.presets)
+      const recoverValues=(style:string,input:unknown):ParameterValues=>{
+        if(!object(input)){pruned=true;return {}}
+        const values:ParameterValues={}
+        for(const [key,value] of Object.entries(input)){
+          try{Object.assign(values,validateValues(style,{[key]:value}))}catch{pruned=true}
+        }
+        return values
+      }
       const next=empty()
-      for(const [style,values] of Object.entries(d.overrides))next.overrides[style]=validateValues(style,values)
+      for(const [style,values] of Object.entries(object(d.overrides)?d.overrides:{})){
+        if(knownStyle(style))next.overrides[style]=recoverValues(style,values)
+        else pruned=true
+      }
       const ids=new Set<string>()
-      for(const p of d.presets){
+      const savedPresets=Array.isArray(d.presets)?d.presets:[]
+      if(savedPresets.length>128)pruned=true
+      for(const p of savedPresets.slice(0,128)){
         if(!object(p)||!knownStyle(p.styleId)||typeof p.id!=='string'||p.id.length>80||ids.has(p.id))
-          throw new Error('Invalid motion preset.')
+          {pruned=true;continue}
         ids.add(p.id)
-        next.presets.push({id:p.id,styleId:p.styleId,name:nameOf(p.name),values:validateValues(p.styleId,p.values)})
+        try{next.presets.push({id:p.id,styleId:p.styleId,name:nameOf(p.name),values:recoverValues(p.styleId,p.values)})}
+        catch{pruned=true}
       }
       this.data=next
+      if(pruned)this.warning='Unsupported saved fields were skipped; valid tuning was recovered. Original storage was not overwritten.'
     } catch {this.warning='Saved motion data could not be read. Factory motion is active; the saved data was not overwritten.'}
   }
   private persist() {

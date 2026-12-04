@@ -1,6 +1,7 @@
 import { type ArtAsset, type IllustrationMode } from './registry'
 
 export const MAX_DECODED_ILLUSTRATIONS = 64
+export const MAX_DECODED_ILLUSTRATION_BYTES = 64 * 1024 * 1024
 export const MAX_ILLUSTRATION_QUEUE = 12
 export const MAX_ILLUSTRATION_LOADS = 4
 type Entry = { image?: HTMLImageElement; failed?: boolean }
@@ -9,10 +10,18 @@ const inflight = new Map<string, Promise<void>>()
 const queue: { asset: ArtAsset; resolve: () => void }[] = []
 let active = 0, loads = 0, evictions = 0, failures = 0
 
+function decodedBytes(entry: Entry) {
+  return entry.image ? entry.image.naturalWidth * entry.image.naturalHeight * 4 : 0
+}
+function cacheBytes() {
+  let bytes = 0
+  for (const entry of decoded.values()) bytes += decodedBytes(entry)
+  return bytes
+}
 function promote(id: string, entry: Entry) {
   decoded.delete(id)
   decoded.set(id, entry)
-  while (decoded.size > MAX_DECODED_ILLUSTRATIONS) {
+  while (decoded.size > MAX_DECODED_ILLUSTRATIONS || cacheBytes() > MAX_DECODED_ILLUSTRATION_BYTES) {
     decoded.delete(decoded.keys().next().value!)
     evictions++
   }
@@ -73,6 +82,7 @@ export async function waitForArt() {
 
 export function artCacheStats() {
   return { decoded: decoded.size, queued: queue.length, active, loads, evictions, failures,
+    decodedBytes: cacheBytes(), maxDecodedBytes: MAX_DECODED_ILLUSTRATION_BYTES,
     maxDecoded: MAX_DECODED_ILLUSTRATIONS, maxQueue: MAX_ILLUSTRATION_QUEUE, maxConcurrent: MAX_ILLUSTRATION_LOADS }
 }
 
